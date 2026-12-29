@@ -63,7 +63,7 @@ $$L(w, b) = \frac{1}{n}\sum_{i=1}^{n} \bigl(y_i - w x_i - b\bigr)^2$$
 
 он выводится по цепному правилу:
 
-$$\frac{\partial L}{\partial w} = -\frac{2}{n}\sum_{i=1}^{n} x_i\,\bigl(y_i - w x_i - b\bigr), \qquad \frac{\partial L}{\partial b} = -\frac{2}{n}\sum_{i=1}^{n} \bigl(y_i - w x_i - b\bigr).$$
+$$\frac{\partial L}{\partial w} = -\frac{2}{n}\sum_{i=1}^{n} x_i\thinspace \bigl(y_i - w x_i - b\bigr), \qquad \frac{\partial L}{\partial b} = -\frac{2}{n}\sum_{i=1}^{n} \bigl(y_i - w x_i - b\bigr).$$
 
 Словами: производная по b — удвоенное среднее отклонение со знаком минус; если прямая в среднем ниже точек, b надо поднять. Производная по w — то же, но каждое отклонение взвешено своим x: дальние брони сильнее влияют на наклон. В коде — две строки:
 

@@ -42,7 +42,7 @@ $$\text{чек} = a + b_{\text{iOS}} \cdot [\text{iOS}] + b_{\text{веб}} \cdo
 
 **Индексная переменная** (index variable) — номер категории: iOS = 1, Android = 2, веб = 3. У каждой категории свой параметр с одним и тем же априором:
 
-$$\text{чек}_i \sim \text{Normal}(\alpha_{\text{платформа}[i]},\ \sigma), \qquad \alpha_j \sim \text{Normal}(20\,000,\ 8\,000).$$
+$$\text{чек}_i \sim \text{Normal}(\alpha_{\text{платформа}[i]},\ \sigma), \qquad \alpha_j \sim \text{Normal}(20\thinspace 000,\ 8\thinspace 000).$$
 
 Запись $\alpha_{\text{платформа}[i]}$ читается так: берём номер платформы i-го заказа и подставляем параметр с этим номером. В коде это буквально `alpha[plat]`.
 
@@ -71,7 +71,7 @@ $$\text{чек}_i \sim \text{Normal}(\alpha_{\text{платформа}[i]},\ \si
 
 Правильный ход — **контраст** (contrast): для каждой из 20 000 выборок апостериора считаем разность
 
-$$\Delta^{(s)} = \alpha^{(s)}_{\text{iOS}} - \alpha^{(s)}_{\text{веб}}, \qquad s = 1, \dots, 20\,000,$$
+$$\Delta^{(s)} = \alpha^{(s)}_{\text{iOS}} - \alpha^{(s)}_{\text{веб}}, \qquad s = 1, \dots, 20\thinspace 000,$$
 
 и смотрим на распределение Δ. Это та же работа с выборкой, что в [Б2](lesson-b2.md): вероятность — доля выборки, интервал — HPDI выборки.
 

@@ -91,6 +91,10 @@ def main(argv):
         for bad in FORBIDDEN:
             if bad in body:
                 problems.append(f"{rel}: заглушка «{bad}»")
+        # GitHub снимает «\» перед знаками препинания: «\,» превращается в запятую, «\%» обрывает формулу
+        for formula in re.findall(r"\$\$.+?\$\$|(?<![\$\\])\$[^$\n]+\$(?!\$)", strip_code(text), flags=re.S):
+            if re.search(r"\\[!-/:-@\[-`{-~]", formula):
+                problems.append(f"{rel}: формулу испортит GitHub: {formula[:60]}")
         if not is_lesson:
             continue
         if code in PROJECTS:

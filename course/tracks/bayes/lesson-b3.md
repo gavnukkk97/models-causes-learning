@@ -75,7 +75,7 @@ $$\text{цена}_i \sim \text{Normal}(\mu_i,\ \sigma), \qquad \mu_i = \alpha + 
 2. измерить кривизну в вершине — матрицу вторых производных H;
 3. объявить апостериор нормальным со средним в моде и ковариацией $H^{-1}$.
 
-$$\log \Pr(\theta \mid \text{данные}) \approx \text{const} - \tfrac{1}{2}\,(\theta - \hat\theta)^\top H\,(\theta - \hat\theta).$$
+$$\log \Pr(\theta \mid \text{данные}) \approx \text{const} - \tfrac{1}{2}\thinspace (\theta - \hat\theta)^\top H\thinspace (\theta - \hat\theta).$$
 
 Чем круче парабола (больше H), тем уже апостериор. В курсе это функция `quap` из `course/lib/bayes.py`: на вход — минус логарифм апостериора, на выходе — мода, ковариация и метод `sample` для выборки.
 
@@ -113,7 +113,7 @@ $$\log \Pr(\theta \mid \text{данные}) \approx \text{const} - \tfrac{1}{2}\
 
 $$\text{цена}_i \sim \text{Normal}(\mu_i,\ \sigma), \quad \mu_i = \alpha + \beta \cdot (\text{глубина}_i - 30),$$
 
-$$\alpha \sim \text{Normal}(15\,000,\ 4\,000), \quad \beta \sim \text{Normal}(-50,\ 50), \quad \sigma \sim \text{Exponential}(\text{среднее } 3\,000).$$
+$$\alpha \sim \text{Normal}(15\thinspace 000,\ 4\thinspace 000), \quad \beta \sim \text{Normal}(-50,\ 50), \quad \sigma \sim \text{Exponential}(\text{среднее } 3\thinspace 000).$$
 
 Апостериор трёх параметров ищем квадратичной аппроксимацией; σ оцениваем на логарифмической шкале, чтобы оптимизатор не уходил в отрицательные значения. Результат — выборка из 20 000 троек (α, β, σ), и дальше работаем с ней, как в Б2.
 
