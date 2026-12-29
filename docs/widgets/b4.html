@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Б4. Категории, контрасты и эстиманды — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>Б4. Контраст и эстиманд</h1>
+  <p class="lead">Средний чек заказа на iOS и на Android. Пользователи платформ летают в разные места, а у iOS может быть своя надбавка — допродажи багажа и мест. Меняйте механизм и смотрите, как расходятся два ответа: разница «вообще» и разница «при том же направлении».</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="chart1"></div>
+    <p class="note">89%-е интервалы среднего чека платформ (модель A, только индекс платформы). Серая зона — перекрытие интервалов. Перекрытие — не тест: смотрите на контраст ниже.</p>
+  </div>
+
+  <div class="card">
+    <div id="chart2"></div>
+    <div id="legend2"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Сделайте долю международных заказов одинаковой у iOS и Android. Что стало с разницей «вообще» и «при том же направлении»?<br>
+      2. Поставьте надбавку iOS 0 ₽ и разницу в доле международных заказов 25 п.п. Какой ответ дала бы модель без направления продакту Android?<br>
+      3. Уменьшите число заказов до 300 и подберите надбавку так, чтобы интервалы средних перекрывались. Что говорит при этом контраст и вероятность, что iOS выше?
+    </div>
+    <p class="note" style="margin-top:10px">Упрощение урока: два типа направлений — внутренние (в среднем 12 000 ₽) и международные (36 000 ₽), шум чека 3 500 ₽, 55% заказов с iOS. Модель A — чек ~ α[платформа], модель B — чек ~ α[платформа] + γ[направление]; при слабых априорах их апостериоры практически нормальны вокруг оценок МНК, так и считаем ради скорости. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "Б4", lesson: "course/tracks/bayes/lesson-b4.md" });
+
+  const BASE = [12000, 36000], NOISE = 3500, Z89 = 1.598;
+  const state = { sI: 0.49, sA: 0.24, up: 800, n: 1000, seed: 11 };
+
+  const ctl = UI.$("#controls");
+  UI.slider(ctl, { label: "Доля международных: iOS", min: 0.05, max: 0.8, step: 0.01, value: state.sI, format: (v) => UI.pct(v, 0), onInput: (v) => { state.sI = v; draw(); } });
+  UI.slider(ctl, { label: "Доля международных: Android", min: 0.05, max: 0.8, step: 0.01, value: state.sA, format: (v) => UI.pct(v, 0), onInput: (v) => { state.sA = v; draw(); } });
+  UI.slider(ctl, { label: "Надбавка iOS при том же направлении", min: -1500, max: 3000, step: 100, value: state.up, format: (v) => UI.signed(v, 0, " ₽"), onInput: (v) => { state.up = v; draw(); } });
+  UI.slider(ctl, { label: "Заказов", min: 100, max: 5000, step: 100, value: state.n, format: (v) => UI.num(v), onInput: (v) => { state.n = v; draw(); } });
+  UI.button(ctl, { label: "Новые данные", onClick: () => { state.seed += 1; draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "tot", label: "Вообще (модель A), 89%" },
+    { key: "dir", label: "При том же направлении (модель B), 89%" },
+    { key: "p", label: "P(iOS > Android): вообще / при том же" },
+    { key: "ov", label: "Интервалы средних перекрываются?" },
+  ]);
+
+  const chart1 = UI.chart(UI.$("#chart1"), {
+    height: 190, title: "Средний чек по платформам, модель A",
+    x: { domain: [10000, 40000], label: "средний чек, тыс. ₽", format: (v) => UI.num(v / 1000, 1) },
+    y: { domain: [0.3, 2.7], hide: true },
+    margin: { l: 80 },
+  });
+  const chart2 = UI.chart(UI.$("#chart2"), {
+    height: 300, title: "Контраст iOS − Android: два эстиманда",
+    x: { domain: [-2000, 12000], label: "iOS − Android, тыс. ₽", format: (v) => UI.num(v / 1000, 1) },
+    y: { domain: [0, 1], hide: true },
+  });
+  UI.legend(UI.$("#legend2"), [
+    { label: "вообще (модель A)", color: "var(--series-2)", kind: "area" },
+    { label: "при том же направлении (модель B)", color: "var(--series-1)", kind: "area" },
+    { label: "истина в симуляции", color: "var(--truth)", kind: "dash" },
+  ]);
+
+  // Решение 3 × 3 системы (метод Гаусса) — для модели B
+  function solve3(A, b) {
+    const M = A.map((row, i) => row.concat([b[i]]));
+    for (let c = 0; c < 3; c++) {
+      let piv = c; for (let r = c + 1; r < 3; r++) if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
+      [M[c], M[piv]] = [M[piv], M[c]];
+      for (let r = 0; r < 3; r++) if (r !== c) { const f = M[r][c] / M[c][c]; for (let k = c; k < 4; k++) M[r][k] -= f * M[c][k]; }
+    }
+    return M.map((row, i) => row[3] / row[i]);
+  }
+  function inv3(A) {
+    const cols = [0, 1, 2].map((j) => solve3(A, [0, 1, 2].map((i) => (i === j ? 1 : 0))));
+    return [0, 1, 2].map((i) => [0, 1, 2].map((j) => cols[j][i]));
+  }
+
+  function draw() {
+    const rng = UI.rng(state.seed);
+    const N = state.n;
+    // --- данные по генеративной модели ---
+    const ios = [], intl = [], y = [];
+    for (let i = 0; i < N; i++) {
+      const p = rng.uniform() < 0.55 ? 1 : 0;
+      const d = rng.uniform() < (p ? state.sI : state.sA) ? 1 : 0;
+      ios.push(p); intl.push(d);
+      y.push(BASE[d] + (p ? state.up : 0) + rng.normal(0, NOISE));
+    }
+    // --- модель A: среднее по платформе ---
+    const grp = [[], []];
+    y.forEach((v, i) => grp[ios[i]].push(v));
+    const mA = grp.map((g) => (g.length ? UI.mean(g) : NaN));
+    const seA = grp.map((g) => (g.length > 1 ? UI.sd(g) / Math.sqrt(g.length) : NaN));
+    const tot = mA[1] - mA[0], totSd = Math.hypot(seA[0], seA[1]);
+    // --- модель B: платформа + направление ---
+    const XtX = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], Xty = [0, 0, 0];
+    for (let i = 0; i < N; i++) {
+      const x = [1, ios[i], intl[i]];
+      for (let a = 0; a < 3; a++) { Xty[a] += x[a] * y[i]; for (let b = 0; b < 3; b++) XtX[a][b] += x[a] * x[b]; }
+    }
+    let dir = NaN, dirSd = NaN;
+    const det = XtX[0][0] * (XtX[1][1] * XtX[2][2] - XtX[1][2] * XtX[2][1]) - XtX[0][1] * (XtX[1][0] * XtX[2][2] - XtX[1][2] * XtX[2][0]) + XtX[0][2] * (XtX[1][0] * XtX[2][1] - XtX[1][1] * XtX[2][0]);
+    if (Math.abs(det) > 1e-6) {
+      const beta = solve3(XtX, Xty);
+      let rss = 0;
+      for (let i = 0; i < N; i++) { const e = y[i] - beta[0] - beta[1] * ios[i] - beta[2] * intl[i]; rss += e * e; }
+      const s2 = rss / (N - 3);
+      dir = beta[1]; dirSd = Math.sqrt(s2 * inv3(XtX)[1][1]);
+    }
+    const truthTot = (state.sI - state.sA) * (BASE[1] - BASE[0]) + state.up, truthDir = state.up;
+    const pPos = (m, s) => 1 - UI.normalCdf(0, m, s);
+    const k = (v) => UI.num(v / 1000, 1);
+    stats.set("tot", k(tot) + " тыс. (" + k(tot - Z89 * totSd) + " … " + k(tot + Z89 * totSd) + ")");
+    stats.set("dir", isFinite(dir) ? k(dir) + " тыс. (" + k(dir - Z89 * dirSd) + " … " + k(dir + Z89 * dirSd) + ")" : "—");
+    stats.set("p", UI.num(pPos(tot, totSd), 2) + " / " + (isFinite(dir) ? UI.num(pPos(dir, dirSd), 2) : "—"));
+    const iv = [0, 1].map((j) => [mA[j] - Z89 * seA[j], mA[j] + Z89 * seA[j]]);
+    const overlap = Math.max(iv[0][0], iv[1][0]) < Math.min(iv[0][1], iv[1][1]);
+    stats.set("ov", overlap ? "да" : "нет");
+
+    // --- рисунок 1: интервалы средних ---
+    const lo = Math.min(iv[0][0], iv[1][0]), hi = Math.max(iv[0][1], iv[1][1]);
+    const pad = Math.max(1500, (hi - lo) * 0.25);
+    chart1.setX([lo - pad, hi + pad * 2.2]);
+    chart1.clear();
+    if (overlap) chart1.rect(Math.max(iv[0][0], iv[1][0]), 0.3, Math.min(iv[0][1], iv[1][1]), 2.7, { color: "--context", opacity: 0.3 });
+    [[1, 2, "iOS", "--series-1"], [0, 1, "Android", "--series-2"]].forEach(([j, row, name, c]) => {
+      chart1.line([[iv[j][0], row], [iv[j][1], row]], { color: c, width: 8 });
+      chart1.points([[mA[j], row]], { color: "var(--surface-1)", r: 4, stroke: "var(--" + c.slice(2) + ")", ring: 2.5 });
+      chart1.text(iv[j][1], row, name + ": " + k(iv[j][0]) + "–" + k(iv[j][1]), { dx: 8, dy: 4 });
+    });
+    chart1.hover((x) => null);
+
+    // --- рисунок 2: два контраста ---
+    const xs0 = Math.min(-1000, truthDir - 1500, isFinite(dir) ? dir - 4 * dirSd : 0, tot - 4 * totSd);
+    const xs1 = Math.max(2000, truthTot + 1500, tot + 4 * totSd, isFinite(dir) ? dir + 4 * dirSd : 0);
+    const xs = UI.linspace(xs0, xs1, 300);
+    const dT = xs.map((x) => UI.normalPdf(x, tot, totSd));
+    const dD = isFinite(dir) ? xs.map((x) => UI.normalPdf(x, dir, dirSd)) : xs.map(() => 0);
+    const ym = Math.max(Math.max.apply(null, dT), Math.max.apply(null, dD)) * 1.15;
+    chart2.setX([xs0, xs1]);
+    chart2.setY([0, ym]);
+    chart2.clear();
+    chart2.area(xs.map((x, i) => [x, dT[i]]), { color: "--series-2", opacity: 0.35 });
+    chart2.line(xs.map((x, i) => [x, dT[i]]), { color: "--series-2", width: 2 });
+    if (isFinite(dir)) {
+      chart2.area(xs.map((x, i) => [x, dD[i]]), { color: "--series-1", opacity: 0.35 });
+      chart2.line(xs.map((x, i) => [x, dD[i]]), { color: "--series-1", width: 2 });
+    }
+    chart2.vline(0, { color: "var(--text-secondary)", dash: "2 3", width: 1 });
+    chart2.vline(truthTot, { color: "var(--truth)", dash: "5 4", label: "истина «вообще» " + k(truthTot), anchor: truthTot > truthDir ? "start" : "end" });
+    chart2.vline(truthDir, { color: "var(--truth)", dash: "2 3", label: "истина «при том же» " + k(truthDir), anchor: truthTot > truthDir ? "end" : "start" });
+    chart2.hover((x) => {
+      if (x < xs0 || x > xs1) return null;
+      return { x, html: "<b>iOS − Android = " + k(x) + " тыс. ₽</b><br>P(вообще > этого): " + UI.num(1 - UI.normalCdf(x, tot, totSd), 2) +
+        (isFinite(dir) ? "<br>P(при том же > этого): " + UI.num(1 - UI.normalCdf(x, dir, dirSd), 2) : "") };
+    });
+  }
+  draw();
+})();
+</script>
+</body>
+</html>

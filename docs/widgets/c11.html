@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>П11. Скрытый фактор против оценки — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>П11. Скрытый фактор против оценки</h1>
+  <p class="lead">20 000 пользователей «Чемодана». Эффект подписки «Чемодан+» на повторную бронь оценён по логам с поправкой на сегмент и вовлечённость. Но в мире есть скрытый фактор — человек уже планирует отпуск. Сверху меняйте настоящий мир, ниже — предполагаемый скрытый фактор, и смотрите, сколько эффекта остаётся.</p>
+
+  <div class="card">
+    <p class="note" style="margin:0 0 6px"><b>Настоящий мир</b> — в жизни его не видно, здесь можно менять</p>
+    <div class="controls" id="world"></div>
+    <div class="controls" id="checks"></div>
+  </div>
+
+  <div class="card">
+    <p class="note" style="margin:0 0 6px"><b>Предполагаемый скрытый фактор</b> — то, что аналитик допускает в анализе чувствительности</p>
+    <div class="controls" id="assume"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="map"></div>
+    <div id="legend"></div>
+  </div>
+
+  <div class="card">
+    <div id="bars"></div>
+    <p class="note">Оценки эффекта подписки в п. п. повторных броней за квартал. Пунктир — истинный эффект, известный только в симуляции.</p>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Передвиньте предполагаемый фактор к ориентиру «сегмент». Сколько эффекта остаётся? Какой должна быть δ при том же Δp, чтобы эффект исчез?<br>
+      2. Включите показ настоящего скрытого фактора и усиливайте его связь с подпиской и с бронью. Как сдвигаются оценка с поправкой на измеренное и звезда относительно линии «эффект = 0»?<br>
+      3. Обнулите настоящий эффект подписки. Оценка с поправкой на измеренное всё равно положительна, а звезда ложится на линию «эффект = 0». Почему анализ чувствительности не может сказать, есть ли эффект на самом деле?
+    </div>
+    <p class="note" style="margin-top:10px">Скрытый фактор бинарный: есть у 30% пользователей. Силы в настоящем мире заданы на шкале логитов, как в практике. Оценка «с поправкой на измеренное» — стандартизация по 20 слоям «сегмент × десятая доля вовлечённости», интервал — нормальное приближение. Поправка на предполагаемый фактор — по формуле «смещение ≈ Δp · δ»: в практике она сверена с симуляцией. Δp везде — разница долей внутри слоёв остальных признаков. Ориентиры — те же два числа для измеренных признаков. E-value = RR + √(RR · (RR − 1)). Случайные числа зафиксированы: ползунки меняют правила мира, а не выборку. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "П11", lesson: "course/tracks/causal/lesson-c11.md" });
+
+  const N = 20000, BINS = 10;
+  const state = { bA: 0.3, gAU: 1.0, gYU: 0.8, showU: false, dp: 20, dl: 10, seed: 11 };
+
+  // ---- Выборка: признаки и общие случайные числа фиксируем один раз ----
+  let sim = null;
+  function generate() {
+    const r = UI.rng(state.seed);
+    const reg = new Uint8Array(N), act = new Float64Array(N), U = new Uint8Array(N);
+    const uA = new Float64Array(N), uY = new Float64Array(N), bin = new Uint8Array(N), hi = new Uint8Array(N);
+    for (let i = 0; i < N; i++) {
+      reg[i] = r.uniform() < 0.4 ? 1 : 0;
+      act[i] = 0.9 * (reg[i] - 0.4) + r.normal();
+      U[i] = r.uniform() < 0.3 ? 1 : 0;
+      uA[i] = r.uniform(); uY[i] = r.uniform();
+    }
+    const sorted = Array.from(act).sort((a, b) => a - b);
+    const cuts = []; for (let k = 1; k < BINS; k++) cuts.push(sorted[Math.floor((k * N) / BINS)]);
+    const med = sorted[N >> 1];
+    for (let i = 0; i < N; i++) {
+      let b = 0; while (b < BINS - 1 && act[i] >= cuts[b]) b++;
+      bin[i] = b; hi[i] = act[i] > med ? 1 : 0;
+    }
+    sim = { reg, act, U, uA, uY, bin, hi };
+  }
+
+  const pBook = (i, a, u) => UI.logistic(-1.5 + 0.6 * sim.reg[i] + 0.4 * sim.act[i] + state.bA * a + state.gYU * u);
+
+  // ---- Настоящий мир → логи → оценки ----
+  function computeWorld() {
+    const A = new Uint8Array(N), Y = new Uint8Array(N);
+    let truth = 0, dU = 0;
+    for (let i = 0; i < N; i++) {
+      const u = sim.U[i];
+      A[i] = sim.uA[i] < UI.logistic(-1.7 + 0.6 * sim.reg[i] + 0.5 * sim.act[i] + state.gAU * u) ? 1 : 0;
+      Y[i] = sim.uY[i] < pBook(i, A[i], u) ? 1 : 0;
+      truth += pBook(i, 1, u) - pBook(i, 0, u);
+      dU += pBook(i, A[i], 1) - pBook(i, A[i], 0);
+    }
+    truth /= N; dU /= N;
+
+    // Стандартизация по слоям «сегмент × децили вовлечённости»
+    const S = 2 * BINS, n = [new Float64Array(S), new Float64Array(S)], y = [new Float64Array(S), new Float64Array(S)], ns = new Float64Array(S);
+    const mean = { A: [0, 0], Y: [0, 0] };
+    for (let i = 0; i < N; i++) {
+      const s = sim.reg[i] * BINS + sim.bin[i], a = A[i];
+      n[a][s]++; y[a][s] += Y[i]; ns[s]++;
+      mean.A[a]++; mean.Y[a] += Y[i];
+    }
+    let p1 = 0, p0 = 0, v1 = 0, v0 = 0, wsum = 0;
+    for (let s = 0; s < S; s++) {
+      if (!n[1][s] || !n[0][s]) continue;
+      const w = ns[s], q1 = y[1][s] / n[1][s], q0 = y[0][s] / n[0][s];
+      p1 += w * q1; p0 += w * q0; wsum += w;
+      v1 += w * w * q1 * (1 - q1) / n[1][s]; v0 += w * w * q0 * (1 - q0) / n[0][s];
+    }
+    p1 /= wsum; p0 /= wsum; v1 /= wsum * wsum; v0 /= wsum * wsum;
+    const rd = p1 - p0, se = Math.sqrt(v1 + v0);
+    const rr = p1 / p0, seLog = Math.sqrt(v1 / (p1 * p1) + v0 / (p0 * p0));
+    const rrLo = Math.exp(Math.log(rr) - 1.96 * seLog);
+    const share = (k, a) => mean[k][a] / mean.A[a];
+    const naive = share("Y", 1) - share("Y", 0);
+
+    // Ориентиры: сегмент (внутри «децили × подписка») и высокая вовлечённость (внутри «сегмент × подписка»)
+    function within(flag, cell, cells) {
+      const c1 = new Float64Array(cells), c0 = new Float64Array(cells), y1 = new Float64Array(cells), y0 = new Float64Array(cells);
+      for (let i = 0; i < N; i++) {
+        const c = cell(i);
+        if (flag(i)) { c1[c]++; y1[c] += Y[i]; } else { c0[c]++; y0[c] += Y[i]; }
+      }
+      let d = 0, w = 0;
+      for (let c = 0; c < cells; c++) {
+        if (!c1[c] || !c0[c]) continue;
+        const wc = c1[c] + c0[c]; d += wc * (y1[c] / c1[c] - y0[c] / c0[c]); w += wc;
+      }
+      return w ? d / w : 0;
+    }
+    // Δp: насколько признак чаще у подписчиков при тех же остальных признаках (разница внутри слоёв)
+    function condDiff(val, cell, cells) {
+      const c1 = new Float64Array(cells), c0 = new Float64Array(cells), v1 = new Float64Array(cells), v0 = new Float64Array(cells);
+      for (let i = 0; i < N; i++) {
+        const c = cell(i);
+        if (A[i]) { c1[c]++; v1[c] += val(i); } else { c0[c]++; v0[c] += val(i); }
+      }
+      let d = 0, w = 0;
+      for (let c = 0; c < cells; c++) {
+        if (!c1[c] || !c0[c]) continue;
+        const wc = c1[c] + c0[c]; d += wc * (v1[c] / c1[c] - v0[c] / c0[c]); w += wc;
+      }
+      return w ? d / w : 0;
+    }
+    const bench = [
+      { name: "сегмент", dp: condDiff((i) => sim.reg[i], (i) => sim.bin[i], BINS), dl: within((i) => sim.reg[i] === 1, (i) => sim.bin[i] * 2 + A[i], 2 * BINS) },
+      { name: "вовлечённость", dp: condDiff((i) => sim.hi[i], (i) => sim.reg[i], 2), dl: within((i) => sim.hi[i] === 1, (i) => sim.reg[i] * 2 + A[i], 4) },
+    ];
+    const hid = { dp: condDiff((i) => sim.U[i], (i) => sim.reg[i] * BINS + sim.bin[i], 2 * BINS), dl: dU };
+    return { truth, naive, rd, lo: rd - 1.96 * se, hi: rd + 1.96 * se, rr, rrLo, subs: mean.A[1] / N, bench, hid };
+  }
+
+  // ---- Элементы управления ----
+  const world = UI.$("#world");
+  UI.slider(world, { label: "Эффект подписки в мире (логиты)", min: 0, max: 0.6, step: 0.05, value: state.bA, format: (v) => UI.num(v, 2), onInput: (v) => { state.bA = v; update(); } });
+  UI.slider(world, { label: "Скрытый фактор → подписка (логиты)", min: 0, max: 2.5, step: 0.1, value: state.gAU, format: (v) => UI.num(v, 1), onInput: (v) => { state.gAU = v; update(); } });
+  UI.slider(world, { label: "Скрытый фактор → бронь (логиты)", min: 0, max: 1.6, step: 0.1, value: state.gYU, format: (v) => UI.num(v, 1), onInput: (v) => { state.gYU = v; update(); } });
+  const checks = UI.$("#checks");
+  UI.check(checks, { label: "показать настоящий скрытый фактор на карте", checked: state.showU, onChange: (v) => { state.showU = v; draw(); } });
+  UI.button(checks, { label: "Новая выборка", onClick: () => { state.seed += 1; generate(); update(); } });
+
+  const assume = UI.$("#assume");
+  UI.slider(assume, { label: "Δp: насколько фактор чаще у подписчиков", min: 0, max: 60, step: 1, value: state.dp, format: (v) => v + " п. п.", onInput: (v) => { state.dp = v; draw(); } });
+  UI.slider(assume, { label: "δ: насколько он повышает шанс брони", min: 0, max: 30, step: 0.5, value: state.dl, format: (v) => UI.num(v, 1) + " п. п.", onInput: (v) => { state.dl = v; draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "truth", label: "Истинный эффект" },
+    { key: "naive", label: "Наивная разность" },
+    { key: "adj", label: "С поправкой на измеренное" },
+    { key: "corr", label: "С поправкой на предполагаемый фактор" },
+    { key: "need", label: "Чтобы эффект исчез при этом δ: Δp" },
+    { key: "ev", label: "E-value: оценка / нижняя граница" },
+  ]);
+
+  const map = UI.chart(UI.$("#map"), {
+    height: 430, title: "Карта чувствительности: сколько эффекта остаётся, п. п.",
+    x: { domain: [0, 60], label: "Δp: насколько скрытый фактор чаще у подписчиков, п. п." },
+    y: { domain: [0, 30], label: "δ: насколько он повышает шанс брони, п. п." },
+  });
+  UI.legend(UI.$("#legend"), [
+    { label: "эффект остаётся", color: "var(--series-1)", kind: "area" },
+    { label: "эффект меняет знак", color: "var(--series-2)", kind: "area" },
+    { label: "эффект = 0", color: "var(--truth)", kind: "line" },
+    { label: "нижняя граница интервала = 0", color: "var(--truth)", kind: "dash" },
+    { label: "ориентиры: измеренные признаки", color: "var(--context)", kind: "line" },
+  ]);
+  const bars = UI.chart(UI.$("#bars"), {
+    height: 260, title: "Оценки эффекта подписки",
+    x: { domain: [-0.6, 2.6], ticks: [0, 1, 2], format: (v) => ["наивная", "с поправкой на измеренное", "с поправкой на предположение"][Math.round(v)] || "" },
+    y: { domain: [0, 20] },
+  });
+
+  // ---- Отрисовка ----
+  let W = null;
+  const pp = (x, d = 1) => UI.signed(100 * x, d, " п. п.");
+  function update() { W = computeWorld(); draw(); }
+
+  function star(ch, x, y, r) {
+    const cx = ch.sx(x), cy = ch.sy(y), pts = [];
+    for (let k = 0; k < 10; k++) {
+      const a = -Math.PI / 2 + (k * Math.PI) / 5, rr = k % 2 ? r * 0.45 : r;
+      pts.push((cx + rr * Math.cos(a)).toFixed(1) + "," + (cy + rr * Math.sin(a)).toFixed(1));
+    }
+    ch.raw("polygon", { points: pts.join(" "), fill: "var(--surface-1)", stroke: "var(--truth)", "stroke-width": 1.6 });
+  }
+
+  function draw() {
+    const est = 100 * W.rd, lo = 100 * W.lo;             // в п. п.
+    const corr = est - (state.dp * state.dl) / 100;
+
+    stats.set("truth", pp(W.truth));
+    stats.set("naive", pp(W.naive));
+    stats.set("adj", pp(W.rd) + " [" + UI.signed(100 * W.lo, 1) + "; " + UI.signed(100 * W.hi, 1) + "]");
+    stats.set("corr", UI.signed(corr, 1, " п. п."));
+    if (est <= 0) stats.set("need", "эффекта и так нет");
+    else if (state.dl <= 0) stats.set("need", "при δ = 0 — никакое");
+    else {
+      const need = (100 * est) / state.dl;
+      stats.set("need", need > 100 ? "больше 100 п. п." : "≥ " + UI.num(need, 0) + " п. п.");
+    }
+    const ev = (r) => (r > 1 ? r + Math.sqrt(r * (r - 1)) : 1);
+    stats.set("ev", UI.num(ev(W.rr), 2) + " / " + UI.num(ev(W.rrLo), 2));
+
+    // Карта: 30 × 30 клеток, цвет — остаток эффекта
+    map.clear();
+    const scale = Math.max(4, Math.abs(est), Math.abs(est - 18));
+    for (let i = 0; i < 30; i++) {
+      for (let j = 0; j < 30; j++) {
+        const x0 = 2 * i, y0 = j, v = est - ((x0 + 1) * (y0 + 0.5)) / 100;
+        const op = Math.min(0.8, 0.06 + (0.74 * Math.abs(v)) / scale);
+        map.rect(x0, y0, x0 + 2, y0 + 1, { color: v >= 0 ? "--series-1" : "--series-2", opacity: op }).setAttribute("shape-rendering", "crispEdges");
+      }
+    }
+    const curve = (level) => {
+      if (level <= 0) return null;
+      const xs = UI.linspace(Math.max(0.5, (100 * level) / 30), 60, 120);
+      return xs.map((x) => [x, (100 * level) / x]);
+    };
+    const c0 = curve(est), cl = curve(lo);
+    if (cl) map.line(cl, { color: "var(--truth)", width: 1.5, dash: "6 5", top: true });
+    if (c0) {
+      map.line(c0, { color: "var(--truth)", width: 2.5, top: true });
+      const xLab = Math.max(0.5, (100 * est) / 30) + 3;              // у верхнего конца линии, справа от неё
+      if (xLab < 52) map.text(xLab, 29, "эффект = 0", { dy: 4, weight: "bold" });
+    }
+    W.bench.forEach((b) => {
+      const x = 100 * b.dp, y = 100 * b.dl;
+      if (x < 0 || x > 60 || y < 0 || y > 30) return;
+      map.points([[x, y]], { r: 5.5, color: "--context", top: true, stroke: "var(--truth)", ring: 1.2 });
+      map.text(x, y, b.name, { dx: 9, dy: 4 });
+    });
+    if (state.showU) {
+      const x = Math.max(0, Math.min(60, 100 * W.hid.dp)), y = Math.max(0, Math.min(30, 100 * W.hid.dl));
+      star(map, x, y, 9);
+      map.text(x, y, "настоящий", { dx: 11, dy: -6 });
+    }
+    map.points([[state.dp, state.dl]], { r: 7, color: "--series-1", top: true, stroke: "var(--surface-1)", ring: 2 });
+    map.text(state.dp, state.dl, "предположение", { dx: -10, dy: -10, anchor: "end", weight: "bold" });
+    map.hover((x) => {
+      if (x <= 0 || x > 60) return null;
+      const needD = (100 * est) / x, needLo = (100 * lo) / x;
+      let html = "<b>Δp = " + UI.num(x, 0) + " п. п.</b><br>";
+      html += est > 0 ? "эффект исчезает при δ ≥ " + (needD > 100 ? "100+" : UI.num(needD, 1)) + " п. п." : "эффекта и так нет";
+      if (lo > 0) html += "<br>нижняя граница — при δ ≥ " + (needLo > 100 ? "100+" : UI.num(needLo, 1)) + " п. п.";
+      return { html };
+    });
+
+    // Столбики оценок против истины
+    const vals = [100 * W.naive, est, corr];
+    const all = vals.concat([100 * W.truth]);
+    const yMin = Math.min(0, ...all) - 1, yMax = Math.max(...all) + 3;
+    bars.setY([yMin, yMax]);
+    bars.clear();
+    bars.bars(vals.map((v, k) => [k, v, k === 0 ? "--context" : k === 1 ? "--series-1" : "--series-3"]), { width: 0.55 });
+    vals.forEach((v, k) => bars.text(k, v, UI.signed(v, 1), { anchor: "middle", dy: v >= 0 ? -6 : 14 }));
+    bars.hline(100 * W.truth, { label: "истина " + UI.signed(100 * W.truth, 1) });
+    bars.hover((x) => {
+      const k = Math.round(x);
+      if (k < 0 || k > 2) return null;
+      const names = ["наивная разность", "с поправкой на сегмент и вовлечённость", "минус Δp · δ предполагаемого фактора"];
+      return { x: k, html: "<b>" + names[k] + "</b><br>" + UI.signed(vals[k], 2, " п. п.") + "<br>истина: " + UI.signed(100 * W.truth, 2, " п. п.") };
+    });
+  }
+
+  generate();
+  update();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Б9. Механизм пропусков и смещение — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>Б9. Механизм пропусков и смещение</h1>
+  <p class="lead">6 000 путешественников оценили поездку от 0 до 10, но на опрос ответили не все. Выберите, почему люди не отвечают, сколько их и насколько сильно механизм завязан на поездки или на саму оценку — и смотрите, насколько врёт среднее ответивших и спасает ли поправка на число поездок.</p>
+
+  <div class="card">
+    <div class="controls" id="ctl"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="hist"></div>
+    <div id="legend1"></div>
+  </div>
+
+  <div class="card">
+    <div id="bias"></div>
+    <div id="legend2"></div>
+    <p class="note">Смещение — оценка минус истинная средняя оценка всех 6 000 путешественников. Поправка на поездки — перевзвешивание: средняя оценка ответивших внутри каждой группы по числу поездок, взвешенная по размеру группы среди всех.</p>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Механизм MCAR: увеличивайте долю пропусков до 90%. Смещается ли наивная оценка? Что тогда теряется?<br>
+      2. Механизм MAR: найдите силу, при которой наивное смещение больше 0,3 балла. Что делает поправка на поездки?<br>
+      3. Механизм MNAR: подберите допущение δ, при котором оценка совпадает с истиной. Можно ли узнать это δ из самих ответов?
+    </div>
+    <p class="note" style="margin-top:10px">MCAR — пропуск случаен; MAR — вероятность ответа зависит от числа поездок, которое известно у всех; MNAR — она зависит от самой оценки. Допущение δ — на сколько баллов неответившие в среднем ниже ответивших с тем же числом поездок; его берут из внешних знаний и показывают как анализ чувствительности. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "Б9", lesson: "course/tracks/bayes/lesson-b9.md" });
+
+  /* Фиксированная выборка: число поездок, оценка и общая случайность ответа */
+  const N = 6000;
+  const rng = UI.rng(19);
+  const trips = [], sat = [], u = [];
+  for (let i = 0; i < N; i++) {
+    const k = 1 + rng.poisson(1.5);
+    trips.push(k);
+    sat.push(Math.min(10, Math.max(0, 6.8 + 0.35 * (k - 2.5) + rng.normal(0, 1.6))));
+    u.push(rng.uniform());
+  }
+  const TRUTH = UI.mean(sat);
+  const strata = trips.map((k) => Math.min(k, 6));
+  const popCount = [0, 0, 0, 0, 0, 0];
+  strata.forEach((s) => popCount[s - 1]++);
+
+  const state = { mech: "MAR", miss: 0.7, strength: 0.7, delta: 0 };
+
+  function score(i) {
+    if (state.mech === "MCAR") return 0;
+    if (state.mech === "MAR") return state.strength * (trips[i] - 2.5);
+    return state.strength * (sat[i] - 6.8);
+  }
+  /* Подбираем сдвиг так, чтобы средняя вероятность ответа = 1 − доля пропусков */
+  function respond(miss) {
+    const target = 1 - miss;
+    const sc = new Float64Array(N);
+    for (let i = 0; i < N; i++) sc[i] = score(i);
+    /* Ньютон по сдвигу a: средняя σ(a + s) − цель; производная — средняя σ(1 − σ) */
+    let a = UI.logit(target);
+    for (let it = 0; it < 12; it++) {
+      let m = 0, d = 0;
+      for (let i = 0; i < N; i++) { const p = 1 / (1 + Math.exp(-(a + sc[i]))); m += p; d += p * (1 - p); }
+      const step = (m / N - target) / Math.max(d / N, 1e-6);
+      a -= Math.max(-3, Math.min(3, step));
+      if (Math.abs(step) < 1e-7) break;
+    }
+    const resp = new Array(N);
+    for (let i = 0; i < N; i++) resp[i] = u[i] < 1 / (1 + Math.exp(-(a + sc[i])));
+    return resp;
+  }
+  function estimates(resp) {
+    let sum = 0, n = 0;
+    const sk = [0, 0, 0, 0, 0, 0], nk = [0, 0, 0, 0, 0, 0];
+    for (let i = 0; i < N; i++) if (resp[i]) { sum += sat[i]; n++; sk[strata[i] - 1] += sat[i]; nk[strata[i] - 1]++; }
+    const naive = sum / n;
+    let corr = 0;
+    for (let k = 0; k < 6; k++) corr += popCount[k] / N * (nk[k] ? sk[k] / nk[k] : naive);
+    return { naive, corr, n };
+  }
+
+  /* ---------- элементы управления ---------- */
+  const ctl = UI.$("#ctl");
+  const strengthSl = { el: null };
+  UI.select(ctl, {
+    label: "Почему не отвечают", value: state.mech,
+    options: [
+      { value: "MCAR", label: "MCAR: случайно" },
+      { value: "MAR", label: "MAR: зависит от числа поездок" },
+      { value: "MNAR", label: "MNAR: зависит от самой оценки" },
+    ],
+    onChange: (v) => { state.mech = v; syncStrength(); draw(); },
+  });
+  UI.slider(ctl, { label: "Доля пропусков", min: 0.1, max: 0.9, step: 0.05, value: state.miss, format: (v) => UI.pct(v, 0), onInput: (v) => { state.miss = v; draw(); } });
+  strengthSl.s = UI.slider(ctl, { label: "Сила механизма", min: 0, max: 1.5, step: 0.05, value: state.strength, format: (v) => UI.num(v, 2), onInput: (v) => { state.strength = v; draw(); } });
+  UI.slider(ctl, { label: "Допущение δ для неответивших, баллов", min: -1.5, max: 0.5, step: 0.05, value: state.delta, format: (v) => UI.signed(v, 2), onInput: (v) => { state.delta = v; draw(); } });
+  function syncStrength() {
+    const inp = strengthSl.s.input;
+    inp.disabled = state.mech === "MCAR";
+    strengthSl.s.el.style.opacity = inp.disabled ? 0.45 : 1;
+  }
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "truth", label: "Истина: средняя у всех" },
+    { key: "naive", label: "Среднее ответивших" },
+    { key: "corr", label: "С поправкой на поездки" },
+    { key: "delta", label: "С поправкой и допущением δ" },
+    { key: "n", label: "Ответили" },
+  ]);
+
+  const hist = UI.chart(UI.$("#hist"), {
+    height: 260, title: "Распределение оценок: все и ответившие",
+    x: { domain: [0, 10], label: "оценка поездки" },
+    y: { domain: [0, 0.3], format: (v) => UI.pct(v, 0) },
+  });
+  UI.legend(UI.$("#legend1"), [
+    { label: "все путешественники", color: "var(--context)", kind: "area" },
+    { label: "ответившие", color: "var(--series-1)", kind: "line" },
+    { label: "истинная средняя", color: "var(--truth)", kind: "dash" },
+    { label: "среднее ответивших", color: "var(--series-2)", kind: "dash" },
+  ]);
+  const bias = UI.chart(UI.$("#bias"), {
+    height: 260, title: "Смещение оценки в зависимости от доли пропусков",
+    x: { domain: [0.1, 0.9], format: (v) => UI.pct(v, 0), label: "доля пропусков" },
+    y: { domain: [-0.2, 0.8], format: (v) => UI.signed(v, 1) },
+  });
+  UI.legend(UI.$("#legend2"), [
+    { label: "среднее ответивших", color: "var(--series-2)", kind: "line" },
+    { label: "с поправкой на поездки", color: "var(--series-1)", kind: "line" },
+    { label: "ваша точка", color: "var(--text-secondary)", kind: "dot" },
+  ]);
+
+  const BINS = UI.linspace(0, 10, 21);
+  function histShares(mask) {
+    const c = new Array(BINS.length - 1).fill(0);
+    let n = 0;
+    for (let i = 0; i < N; i++) {
+      if (mask && !mask[i]) continue;
+      c[Math.min(c.length - 1, Math.floor(sat[i] / 0.5))]++; n++;
+    }
+    return c.map((v) => v / n);
+  }
+  const allShares = histShares(null);
+
+  const curveCache = {};
+  function biasCurve() {
+    const key = state.mech + "|" + (state.mech === "MCAR" ? 0 : state.strength);
+    if (!curveCache[key]) {
+      curveCache[key] = UI.linspace(0.1, 0.9, 17).map((m) => { const r = estimates(respond(m)); return [m, r.naive - TRUTH, r.corr - TRUTH]; });
+    }
+    return curveCache[key];
+  }
+
+  function draw() {
+    const resp = respond(state.miss);
+    const e = estimates(resp);
+    const withDelta = e.corr + state.miss * state.delta;
+    stats.set("truth", UI.num(TRUTH, 2));
+    stats.set("naive", UI.num(e.naive, 2) + " (" + UI.signed(e.naive - TRUTH, 2) + ")");
+    stats.set("corr", UI.num(e.corr, 2) + " (" + UI.signed(e.corr - TRUTH, 2) + ")");
+    stats.set("delta", UI.num(withDelta, 2) + " (" + UI.signed(withDelta - TRUTH, 2) + ")");
+    stats.set("n", UI.num(e.n) + " из " + UI.num(N));
+
+    hist.clear();
+    const respShares = histShares(resp);
+    hist.bars(allShares.map((v, j) => [BINS[j] + 0.25, v]), { width: 0.5, color: "--context", opacity: 0.6 });
+    hist.line(respShares.map((v, j) => [BINS[j] + 0.25, v]), { color: "--series-1", width: 2.5 });
+    hist.vline(TRUTH, { color: "var(--truth)", dash: "5 4" });
+    hist.vline(e.naive, { color: "var(--series-2)", dash: "5 4" });
+
+    const rows = biasCurve();
+    const lo = Math.min(-0.2, ...rows.map((r) => Math.min(r[1], r[2]))) - 0.05;
+    const hi = Math.max(0.4, ...rows.map((r) => Math.max(r[1], r[2]))) + 0.05;
+    bias.setY([lo, hi]);
+    bias.clear();
+    bias.hline(0, { color: "var(--context)", dash: "", width: 1 });
+    bias.line(rows.map((r) => [r[0], r[1]]), { color: "--series-2", width: 2.5 });
+    bias.line(rows.map((r) => [r[0], r[2]]), { color: "--series-1", width: 2.5 });
+    bias.points([[state.miss, e.naive - TRUTH, "--series-2"], [state.miss, e.corr - TRUTH, "--series-1"]], { r: 5.5, top: true });
+    bias.hover((x) => {
+      const r = rows.reduce((b, q) => (Math.abs(q[0] - x) < Math.abs(b[0] - x) ? q : b), rows[0]);
+      return { x: r[0], html: "<b>пропусков " + UI.pct(r[0], 0) + "</b><br>наивно: " + UI.signed(r[1], 2) + "<br>с поправкой: " + UI.signed(r[2], 2) };
+    });
+  }
+
+  syncStrength();
+  draw();
+})();
+</script>
+</body>
+</html>

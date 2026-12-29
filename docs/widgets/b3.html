@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Б3. Генеративная модель и линейная регрессия — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>Б3. Генеративная модель цены билета</h1>
+  <p class="lead">Цена билета Москва — Сочи от глубины бронирования: μ = α + β · (дней до вылета − 30). Сначала посмотрите, какие зависимости модель допускает до данных, потом добавляйте билеты и сравнивайте полосу средней цены с полосой цены конкретного билета.</p>
+
+  <div class="card">
+    <div class="controls" id="mode"></div>
+    <div class="controls" id="priors"></div>
+    <div class="controls" id="data"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="chart"></div>
+    <div id="legend"></div>
+    <p class="note">Серые зоны — невозможные цены: ниже нуля и дороже 60 тыс. ₽. Чтобы всё считалось мгновенно, разброс цен σ = 2 200 ₽ считается известным; тогда апостериор α и β — точное нормальное распределение. Априор α: среднее 15 000 ₽.</p>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Выберите «широкие» априоры в режиме «только априор». Какая доля прямых проходит через невозможные цены? Сужайте априор β, пока пучок не станет правдоподобным.<br>
+      2. Включите данные и двигайте число билетов от 0 до 150 — сначала с «осмысленными», потом с «широкими» априорами. Когда априор перестаёт влиять на пучок прямых?<br>
+      3. Включите обе полосы. Какая доля билетов попадает в полосу среднего, а какая — в полосу предсказания?
+    </div>
+    <p class="note" style="margin-top:10px">Билеты порождаются той же программой, что в практике: истинные α = 15 000 ₽, β = −90 ₽ в день, σ = 2 200 ₽. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "Б3", lesson: "course/tracks/bayes/lesson-b3.md" });
+
+  const TRUE = { a: 15000, b: -90, s: 2200 };
+  const SIGMA = 2200, CENTER = 30, LIMIT = 60000, Z89 = 1.598;
+  const PRESETS = {
+    sense: { label: "осмысленные", am: 15000, as: 4000, bm: -50, bs: 50 },
+    wide: { label: "широкие", am: 15000, as: 30000, bm: 0, bs: 1000 },
+  };
+  const state = { mode: "prior", preset: "sense", as: 4000, bm: -50, bs: 50, n: 0, seed: 3, bandMu: false, bandPred: false, truth: false };
+
+  /* ---------- данные: та же генеративная программа ---------- */
+  let data = [];
+  function simulate() {
+    const r = UI.rng(state.seed);
+    data = [];
+    for (let i = 0; i < 150; i++) {
+      // глубина ~ Gamma(2, 12): сумма двух экспонент
+      const d = Math.min(90, Math.max(1, Math.round(-12 * (Math.log(1 - r.uniform()) + Math.log(1 - r.uniform())))));
+      const mu = TRUE.a + TRUE.b * (d - CENTER);
+      data.push([d, r.normal(mu, TRUE.s)]);
+    }
+  }
+  simulate();
+
+  /* ---------- элементы управления ---------- */
+  UI.select(UI.$("#mode"), {
+    label: "Режим", value: state.mode,
+    options: [{ value: "prior", label: "только априор (без данных)" }, { value: "post", label: "априор + данные" }],
+    onChange: (v) => { state.mode = v; draw(); },
+  });
+  const selPreset = UI.select(UI.$("#mode"), {
+    label: "Априоры", value: state.preset,
+    options: [{ value: "sense", label: "осмысленные" }, { value: "wide", label: "широкие" }, { value: "own", label: "свои (ползунки)" }],
+    onChange: (v) => {
+      state.preset = v;
+      if (PRESETS[v]) { const p = PRESETS[v]; state.as = p.as; state.bm = p.bm; state.bs = p.bs; sAs.set(p.as); sBm.set(p.bm); sBs.set(p.bs); }
+      draw();
+    },
+  });
+  const own = () => { state.preset = "own"; selPreset.set("own"); };
+  const pr = UI.$("#priors");
+  const sAs = UI.slider(pr, { label: "Априор α: ст. отклонение", min: 1000, max: 40000, step: 1000, value: state.as, format: UI.rub, onInput: (v) => { state.as = v; own(); draw(); } });
+  const sBm = UI.slider(pr, { label: "Априор β: среднее, ₽/день", min: -200, max: 100, step: 10, value: state.bm, format: (v) => UI.num(v), onInput: (v) => { state.bm = v; own(); draw(); } });
+  const sBs = UI.slider(pr, { label: "Априор β: ст. отклонение", min: 10, max: 1000, step: 10, value: state.bs, format: (v) => UI.num(v), onInput: (v) => { state.bs = v; own(); draw(); } });
+
+  const dc = UI.$("#data");
+  UI.slider(dc, { label: "Билетов в данных", min: 0, max: 150, step: 1, value: state.n, onInput: (v) => { state.n = v; if (v > 0 && state.mode === "prior") { state.mode = "post"; UI.$("#mode select").value = "post"; } draw(); } });
+  UI.check(dc, { label: "полоса среднего", checked: state.bandMu, onChange: (v) => { state.bandMu = v; draw(); } });
+  UI.check(dc, { label: "полоса предсказания", checked: state.bandPred, onChange: (v) => { state.bandPred = v; draw(); } });
+  UI.check(dc, { label: "истинная прямая", checked: state.truth, onChange: (v) => { state.truth = v; draw(); } });
+  UI.button(dc, { label: "Новые данные", onClick: () => { state.seed += 1; simulate(); draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "bad", label: "Прямых вне 0…60 тыс. ₽" },
+    { key: "beta", label: "β, ₽ за день: среднее (89%)" },
+    { key: "d14", label: "За 14 дней: средняя цена (89%)" },
+    { key: "p14", label: "За 14 дней: конкретный билет (89%)" },
+    { key: "cov", label: "Билетов в полосе: среднего / предсказания" },
+  ]);
+
+  const chart = UI.chart(UI.$("#chart"), {
+    height: 380, title: "Прямые μ = α + β · (дней − 30)",
+    x: { domain: [0, 91], label: "дней до вылета" },
+    y: { domain: [-60, 120], label: "цена, тыс. ₽" },
+  });
+  UI.legend(UI.$("#legend"), [
+    { label: "прямые из априора или апостериора", color: "var(--series-1)", kind: "line" },
+    { label: "билеты", color: "var(--text-primary)", kind: "dot" },
+    { label: "полоса среднего 89%", color: "var(--series-1)", kind: "area" },
+    { label: "полоса предсказания 89%", color: "var(--context)", kind: "area" },
+    { label: "истина", color: "var(--truth)", kind: "dash" },
+  ]);
+
+  /* ---------- апостериор α, β при известной σ (сопряжённый нормальный) ---------- */
+  function posterior() {
+    let p11 = 1 / (state.as * state.as), p12 = 0, p22 = 1 / (state.bs * state.bs);
+    let r1 = PRESETS.sense.am * p11, r2 = state.bm * p22;
+    const n = state.mode === "post" ? state.n : 0;
+    const s2 = SIGMA * SIGMA;
+    for (let i = 0; i < n; i++) {
+      const x = data[i][0] - CENTER, y = data[i][1];
+      p11 += 1 / s2; p12 += x / s2; p22 += (x * x) / s2;
+      r1 += y / s2; r2 += (x * y) / s2;
+    }
+    const det = p11 * p22 - p12 * p12;
+    const c11 = p22 / det, c12 = -p12 / det, c22 = p11 / det;
+    return { m: [c11 * r1 + c12 * r2, c12 * r1 + c22 * r2], c11, c12, c22, n };
+  }
+  // Отрезок прямой внутри окна [1, 90] × [ylo, yhi] — чтобы линии не вылезали за график
+  function clipLine(a, b, ylo, yhi) {
+    let x0 = 1, x1 = 90;
+    const f = (x) => a + b * (x - CENTER);
+    if (Math.abs(b) > 1e-9) {
+      const xa = CENTER + (ylo - a) / b, xb = CENTER + (yhi - a) / b;
+      x0 = Math.max(x0, Math.min(xa, xb)); x1 = Math.min(x1, Math.max(xa, xb));
+    } else if (a < ylo || a > yhi) return null;
+    if (x0 >= x1) return null;
+    return [[x0, f(x0) / 1000], [x1, f(x1) / 1000]];
+  }
+
+  function draw() {
+    const P = posterior();
+    const l11 = Math.sqrt(P.c11), l21 = P.c12 / l11, l22 = Math.sqrt(Math.max(1e-12, P.c22 - l21 * l21));
+    const rng = UI.rng(100 + state.seed);
+    const lines = [];
+    let bad = 0;
+    for (let i = 0; i < 2000; i++) {
+      const z1 = rng.normal(), z2 = rng.normal();
+      const a = P.m[0] + l11 * z1, b = P.m[1] + l21 * z1 + l22 * z2;
+      const y1 = a + b * (1 - CENTER), y90 = a + b * (90 - CENTER);
+      if (Math.min(y1, y90) < 0 || Math.max(y1, y90) > LIMIT) bad++;
+      if (i < 60) lines.push([a, b]);
+    }
+    const sdAt = (x) => Math.sqrt(P.c11 + 2 * (x - CENTER) * P.c12 + (x - CENTER) * (x - CENTER) * P.c22);
+    const mAt = (x) => P.m[0] + P.m[1] * (x - CENTER);
+    const bsd = Math.sqrt(P.c22);
+
+    stats.set("bad", UI.pct(bad / 2000, 1));
+    stats.set("beta", UI.num(P.m[1], 0) + " (" + UI.num(P.m[1] - Z89 * bsd, 0) + " … " + UI.num(P.m[1] + Z89 * bsd, 0) + ")");
+    const m14 = mAt(14), s14 = sdAt(14), p14 = Math.sqrt(s14 * s14 + SIGMA * SIGMA);
+    stats.set("d14", UI.num(m14 / 1000, 1) + " (" + UI.num((m14 - Z89 * s14) / 1000, 1) + " … " + UI.num((m14 + Z89 * s14) / 1000, 1) + ") тыс.");
+    stats.set("p14", UI.num((m14 - Z89 * p14) / 1000, 1) + " … " + UI.num((m14 + Z89 * p14) / 1000, 1) + " тыс.");
+    if (P.n > 0) {
+      let inMu = 0, inPred = 0;
+      for (let i = 0; i < P.n; i++) {
+        const [d, y] = data[i];
+        const m = mAt(d), s = sdAt(d), sp = Math.sqrt(s * s + SIGMA * SIGMA);
+        if (Math.abs(y - m) <= Z89 * s) inMu++;
+        if (Math.abs(y - m) <= Z89 * sp) inPred++;
+      }
+      stats.set("cov", UI.pct(inMu / P.n, 0) + " / " + UI.pct(inPred / P.n, 0));
+    } else stats.set("cov", "нет данных");
+
+    // Масштаб: до данных — широкий, с данными — по рынку
+    const wideView = P.n === 0;
+    const ylo = wideView ? -60 : 0, yhi = wideView ? 120 : 30;
+    chart.setY([ylo, yhi]);
+    chart.clear();
+    if (ylo < 0) chart.rect(0, ylo, 91, 0, { color: "--context", opacity: 0.22 });
+    if (yhi > LIMIT / 1000) chart.rect(0, LIMIT / 1000, 91, yhi, { color: "--context", opacity: 0.22 });
+    if (ylo < 0) chart.text(3, ylo + 8, "цена ниже нуля", { cls: "dlabel secondary" });
+    if (yhi > LIMIT / 1000) chart.text(3, yhi - 8, "дороже 60 тыс. ₽", { cls: "dlabel secondary" });
+
+    const xs = UI.linspace(1, 90, 90);
+    const clampY = (v) => Math.max(ylo, Math.min(yhi, v / 1000));
+    if (state.bandPred) {
+      const lo = xs.map((x) => [x, clampY(mAt(x) - Z89 * Math.sqrt(sdAt(x) ** 2 + SIGMA * SIGMA))]);
+      const hi = xs.map((x) => [x, clampY(mAt(x) + Z89 * Math.sqrt(sdAt(x) ** 2 + SIGMA * SIGMA))]);
+      chart.band(lo, hi, { color: "--context", opacity: 0.35 });
+    }
+    if (state.bandMu) {
+      const lo = xs.map((x) => [x, clampY(mAt(x) - Z89 * sdAt(x))]);
+      const hi = xs.map((x) => [x, clampY(mAt(x) + Z89 * sdAt(x))]);
+      chart.band(lo, hi, { color: "--series-1", opacity: 0.4 });
+    }
+    lines.forEach(([a, b]) => { const seg = clipLine(a, b, ylo * 1000, yhi * 1000); if (seg) chart.line(seg, { color: "--series-1", width: 1, opacity: 0.35 }); });
+    if (state.truth) { const seg = clipLine(TRUE.a, TRUE.b, ylo * 1000, yhi * 1000); if (seg) chart.line(seg, { color: "var(--truth)", dash: "6 4", width: 1.8, top: true }); }
+    if (P.n > 0) chart.points(data.slice(0, P.n).map(([d, y]) => [d, clampY(y)]), { r: 3, color: "var(--text-primary)", opacity: 0.7, ring: 0 });
+
+    chart.hover((x) => {
+      const d = Math.round(x);
+      if (d < 1 || d > 90) return null;
+      const m = mAt(d), s = sdAt(d), sp = Math.sqrt(s * s + SIGMA * SIGMA);
+      return { x: d, html: "<b>за " + d + " дн. до вылета</b><br>средняя цена: " + UI.num(m / 1000, 1) + " тыс. ₽<br>среднее 89%: " +
+        UI.num((m - Z89 * s) / 1000, 1) + " … " + UI.num((m + Z89 * s) / 1000, 1) + "<br>билет 89%: " +
+        UI.num((m - Z89 * sp) / 1000, 1) + " … " + UI.num((m + Z89 * sp) / 1000, 1) };
+    });
+  }
+  draw();
+})();
+</script>
+</body>
+</html>

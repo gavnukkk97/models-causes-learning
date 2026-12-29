@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>К5. Много метрик, мало осей: PCA — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+<style>
+  .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>К5. Поворот оси</h1>
+  <p class="lead">Две метрики на клиента, а на дашборд просят одно число. Проведите ось через облако: место клиента на оси и есть это число. Чем шире клиенты разбросаны вдоль оси, тем лучше она их различает.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div class="controls" id="buttons"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div class="pair">
+      <div id="cloud"></div>
+      <div id="curve"></div>
+    </div>
+    <div id="legend"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Поворачивайте ось, пока доля разброса не станет наибольшей. Что происходит с серыми отрезками от клиентов до оси? Проверьте себя кнопкой «Найти лучшую ось».<br>
+      2. Снимите флажок «Привести к одному масштабу» и увеличьте разброс второй метрики до 3. Куда ушла лучшая ось и какую долю она собрала? Из чего теперь состоит индекс?<br>
+      3. Верните флажок и поставьте корреляцию 0. Есть ли у облака главная ось? А что будет при корреляции −0,6?
+    </div>
+    <p class="note" style="margin-top:10px">Разброс — дисперсия; сумма дисперсий двух метрик — 100%. Разброс первой метрики всегда 1. С флажком обе метрики делятся на свой разброс, поэтому ползунок разброса второй ничего не меняет. Данные синтетические, 160 клиентов.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "К5", lesson: "course/tracks/tabular/lesson-k5.md" });
+
+  // 160 клиентов: два независимых столбца с точными средним 0, разбросом 1 и нулевой корреляцией
+  const N = 160, r = UI.rng(12);
+  const norm = (a) => { const m = UI.mean(a), s = Math.sqrt(UI.mean(a.map((v) => (v - m) ** 2))); return a.map((v) => (v - m) / s); };
+  const Z1 = norm(Array.from({ length: N }, () => r.normal()));
+  const raw = norm(Array.from({ length: N }, () => r.normal())), c12 = UI.mean(raw.map((v, i) => v * Z1[i]));
+  const Z2 = norm(raw.map((v, i) => v - c12 * Z1[i]));
+
+  const state = { angle: 10, corr: 0.75, sd: 1, std: true };
+  const rad = (d) => (d * Math.PI) / 180;
+  const sd2 = () => (state.std ? 1 : state.sd);
+  // Доля дисперсии вдоль оси под углом d градусов
+  function share(d) {
+    const c = Math.cos(rad(d)), s = Math.sin(rad(d)), q = sd2();
+    return (c * c + 2 * state.corr * q * c * s + q * q * s * s) / (1 + q * q);
+  }
+  function bestAngle() {
+    const q = sd2(), a = (0.5 * Math.atan2(2 * state.corr * q, 1 - q * q) * 180) / Math.PI;
+    return (a + 180) % 180;
+  }
+  const flat = () => Math.abs(state.corr) < 1e-9 && Math.abs(sd2() - 1) < 1e-9;
+
+  // ---------- элементы управления ----------
+  const ctl = UI.$("#controls"), btn = UI.$("#buttons");
+  const angle = UI.slider(ctl, { label: "Угол оси", min: 0, max: 180, step: 1, value: state.angle, format: (v) => UI.num(v) + "°", onInput: (v) => { state.angle = v; draw(); } });
+  UI.slider(ctl, { label: "Корреляция метрик", min: -0.95, max: 0.95, step: 0.05, value: state.corr, format: (v) => UI.num(v, 2), onInput: (v) => { state.corr = v; draw(); } });
+  UI.slider(ctl, { label: "Разброс второй метрики", min: 0.3, max: 3, step: 0.1, value: state.sd, format: (v) => UI.num(v, 1), onInput: (v) => { state.sd = v; draw(); } });
+  UI.check(ctl, { label: "Привести к одному масштабу", checked: state.std, onChange: (v) => { state.std = v; draw(); } });
+  UI.button(btn, { label: "Найти лучшую ось", primary: true, onClick: () => { state.angle = Math.round(bestAngle()); angle.set(state.angle); draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "share", label: "Доля вдоль вашей оси" },
+    { key: "best", label: "Наибольшая доля (угол)" },
+    { key: "w1", label: "Вес первой метрики" },
+    { key: "w2", label: "Вес второй метрики" },
+  ]);
+
+  const W = 540, H = 470, RATIO = (H - 30 - 46) / (W - 60 - 24);          // одинаковый масштаб по обеим осям
+  const cloud = UI.chart(UI.$("#cloud"), {
+    width: W, height: H, title: "Клиенты и ось",
+    x: { domain: [-3.5, 3.5], label: "первая метрика: сессии" },
+    y: { domain: [-3, 3], label: "вторая метрика: поиски" },
+  });
+  const curve = UI.chart(UI.$("#curve"), {
+    width: W, height: H, title: "Доля разброса при каждом угле",
+    x: { domain: [0, 180], label: "угол оси, градусов", ticks: [0, 45, 90, 135, 180] },
+    y: { domain: [0, 1], label: "доля общего разброса", format: (v) => UI.pct(v, 0) },
+  });
+  UI.legend(UI.$("#legend"), [
+    { label: "ваша ось", color: "var(--series-1)", kind: "line" },
+    { label: "место клиента на оси", color: "var(--series-1)", kind: "dot" },
+    { label: "что ось не описала", color: "var(--context)", kind: "line" },
+    { label: "наибольшая доля", color: "var(--series-2)", kind: "dot" },
+  ]);
+
+  const GRID = UI.linspace(0, 180, 181);
+  function draw() {
+    const q = sd2(), c = Math.cos(rad(state.angle)), s = Math.sin(rad(state.angle));
+    const k = Math.sqrt(1 - state.corr * state.corr);
+    const X = Z1.map((z, i) => [z, q * (state.corr * z + k * Z2[i])]);
+
+    const half = Math.max(3.3, (3.0 * q) / RATIO);
+    cloud.setX([-half, half]);
+    cloud.setY([-half * RATIO, half * RATIO]);
+    cloud.clear();
+    const P = X.map((p) => { const t = p[0] * c + p[1] * s; return [t * c, t * s]; });
+    X.forEach((p, i) => cloud.line([p, P[i]], { color: "--context", width: 1, opacity: 0.7 }));
+    cloud.points(X.map((p) => [p[0], p[1]]), { color: "--truth", r: 3, opacity: 0.55, ring: 0 });
+    const reach = Math.min(half / Math.max(1e-9, Math.abs(c)), (half * RATIO) / Math.max(1e-9, Math.abs(s)));
+    cloud.line([[-reach * c, -reach * s], [reach * c, reach * s]], { color: "--series-1", width: 2.4, top: true });
+    cloud.points(P, { color: "--series-1", r: 2.8, opacity: 0.85, ring: 0, top: true });
+
+    const best = bestAngle(), top = share(best), mine = share(state.angle);
+    curve.clear();
+    curve.line(GRID.map((g) => [g, share(g)]), { color: "--series-1", width: 2.4 });
+    if (!flat()) curve.points([[best, top]], { color: "--series-2", r: 7, top: true });
+    curve.vline(state.angle, { color: "var(--truth)", dash: "", width: 1.5 });
+    curve.points([[state.angle, mine]], { color: "--series-1", r: 5, top: true });
+    curve.hover((x) => {
+      const a = Math.max(0, Math.min(180, Math.round(x)));
+      return { x: a, html: "<b>угол " + a + "°</b><br>доля разброса: " + UI.pct(share(a), 0) };
+    });
+
+    stats.set("share", UI.pct(mine, 0));
+    stats.set("best", UI.pct(top, 0) + (flat() ? " (любой угол)" : " (" + UI.num(best, 0) + "°)"));
+    stats.set("w1", UI.num(c, 2));
+    stats.set("w2", UI.num(s, 2));
+  }
+
+  draw();
+})();
+</script>
+</body>
+</html>

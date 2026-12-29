@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Н4. Размер пакета и шум — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>Н4. Размер пакета и шум траектории</h1>
+  <p class="lead">Мини-пакетный градиентный спуск для прямой «цена билета от недель до вылета» на 2 000 бронях. Каждый шаг считает градиент по случайному пакету из B броней; в начале каждой эпохи брони перемешиваются. Меняйте размер пакета, шаг обучения и число шагов — траектория и кривые потерь пересчитываются сразу.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div class="controls" id="buttons"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="relief"></div>
+    <div id="legend"></div>
+  </div>
+
+  <div class="card">
+    <div id="curve"></div>
+    <div id="legend2"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. При 300 шагах сравните пакеты 1, 32 и 1024. Как выглядит траектория у минимума и сколько эпох просмотрено в каждом случае?<br>
+      2. Поставьте пакет 1 и уменьшайте шаг обучения с 0,05 до 0,01. Что происходит с разбросом w и с числом шагов, нужным, чтобы дойти до минимума?<br>
+      3. Снимите флажок «Стандартизовать признак» при α = 0,05. Почему спуск улетает и какой шаг теперь приходится ставить?
+    </div>
+    <p class="note" style="margin-top:10px">Рельеф и синяя кривая — потери (MSE, в (тыс. ₽)²) по всем 2 000 броням; серая кривая — потери текущего пакета, именно их обычно печатают в логе обучения. Разброс w — стандартное отклонение w по второй половине шагов: если спуск к этому времени уже пришёл к минимуму, это и есть шум траектории. Данные синтетические, генерируются заново кнопкой «Новые данные».</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "Н4", lesson: "course/tracks/nn/lesson-n4.md" });
+
+  const N = 2000;
+  const BATCHES = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2000];
+  const LRS = [0.002, 0.005, 0.01, 0.02, 0.03, 0.04, 0.05, 0.1, 0.2, 0.3, 0.5, 0.8, 1, 1.2];
+  const state = { bi: 5, li: 6, steps: 300, std: true, dataSeed: 4, shuffleSeed: 1 };
+
+  // ---------- данные: глубина бронирования (недели) и цена (тыс. ₽) ----------
+  let weeks, ys, mu, sd, Xcur, opt, Lmin, S;
+  function makeData() {
+    const r = UI.rng(state.dataSeed);
+    weeks = new Float64Array(N); ys = new Float64Array(N);
+    for (let i = 0; i < N; i++) { weeks[i] = r.int(1, 56) / 7; ys[i] = 18.5 - 0.65 * weeks[i] + r.normal(0, 1.3); }
+    mu = 0; for (let i = 0; i < N; i++) mu += weeks[i]; mu /= N;
+    sd = 0; for (let i = 0; i < N; i++) sd += (weeks[i] - mu) ** 2; sd = Math.sqrt(sd / N);
+    setFeature();
+  }
+  // Признак: стандартизованный z или недели как есть; средние для быстрого MSE по всем данным
+  function setFeature() {
+    Xcur = new Float64Array(N);
+    for (let i = 0; i < N; i++) Xcur[i] = state.std ? (weeks[i] - mu) / sd : weeks[i];
+    let ex = 0, exx = 0, ey = 0, eyy = 0, exy = 0;
+    for (let i = 0; i < N; i++) { const x = Xcur[i], y = ys[i]; ex += x; exx += x * x; ey += y; eyy += y * y; exy += x * y; }
+    S = { ex: ex / N, exx: exx / N, ey: ey / N, eyy: eyy / N, exy: exy / N };
+    const w = (S.exy - S.ex * S.ey) / (S.exx - S.ex * S.ex);
+    opt = [w, S.ey - w * S.ex];
+    Lmin = fullLoss(opt[0], opt[1]);
+  }
+  const fullLoss = (w, b) => S.eyy - 2 * w * S.exy - 2 * b * S.ey + w * w * S.exx + 2 * w * b * S.ex + b * b;
+
+  // Окно рельефа и старт: свои для стандартизованного признака и для недель
+  const VIEW = {
+    std: { WR: [-8, 7], BR: [12.6, 19.2], start: [5, 13] },
+    raw: { WR: [-2, 5.5], BR: [-1, 22], start: [0, 0] },
+  };
+  const view = () => (state.std ? VIEW.std : VIEW.raw);
+
+  // ---------- элементы управления ----------
+  const ctl = UI.$("#controls");
+  const sB = UI.slider(ctl, { label: "Размер пакета B", min: 0, max: BATCHES.length - 1, step: 1, value: state.bi, format: (i) => UI.num(BATCHES[i]) + (BATCHES[i] === N ? " (все)" : ""), onInput: (v) => { state.bi = v; draw(); } });
+  const sL = UI.slider(ctl, { label: "Шаг обучения α", min: 0, max: LRS.length - 1, step: 1, value: state.li, format: (i) => UI.num(LRS[i], LRS[i] < 0.01 ? 3 : 2), onInput: (v) => { state.li = v; draw(); } });
+  UI.slider(ctl, { label: "Число шагов", min: 20, max: 3000, step: 20, value: state.steps, format: (v) => UI.num(v), onInput: (v) => { state.steps = v; draw(); } });
+  const btns = UI.$("#buttons");
+  UI.check(btns, { label: "Стандартизовать признак", checked: state.std, onChange: (v) => { state.std = v; setFeature(); rebuild(); } });
+  UI.button(btns, { label: "Новое перемешивание", onClick: () => { state.shuffleSeed++; draw(); } });
+  UI.button(btns, { label: "Новые данные", onClick: () => { state.dataSeed++; makeData(); rebuild(); } });
+  [["пакет 1", 0], ["пакет 32", 5], ["пакет 1024", 10]].forEach(([lab, i]) =>
+    UI.button(btns, { label: lab, onClick: () => { state.bi = i; sB.set(i); draw(); } }));
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "epoch", label: "Шагов за эпоху" },
+    { key: "seen", label: "Просмотрено броней" },
+    { key: "exc", label: "MSE − минимум (последние 20% шагов)" },
+    { key: "sdw", label: "Разброс w (вторая половина шагов)" },
+  ]);
+
+  const relief = UI.chart(UI.$("#relief"), {
+    height: 400, title: "Траектория мини-пакетного спуска на рельефе потерь по всем данным",
+    x: { domain: VIEW.std.WR, label: "наклон w", format: (v) => UI.num(v, 0) },
+    y: { domain: VIEW.std.BR, label: "сдвиг b, тыс. ₽", format: (v) => UI.num(v, 0) },
+  });
+  UI.legend(UI.$("#legend"), [
+    { label: "траектория", color: "var(--series-2)", kind: "line" },
+    { label: "старт", color: "var(--text-secondary)", kind: "dot" },
+    { label: "минимум", color: "var(--truth)", kind: "dot" },
+  ]);
+  const curve = UI.chart(UI.$("#curve"), {
+    height: 290, title: "Потери по шагам: пакет и все данные",
+    x: { domain: [0, 300], label: "шаг", format: (v) => UI.num(v) },
+    y: { domain: [-1, 2], label: "MSE (лог. шкала)" },
+  });
+  UI.legend(UI.$("#legend2"), [
+    { label: "потери текущего пакета", color: "var(--context)", kind: "line" },
+    { label: "потери по всем 2 000 броням", color: "var(--series-1)", kind: "line" },
+    { label: "минимум", color: "var(--truth)", kind: "dash" },
+  ]);
+
+  // ---------- статичный рельеф: картинка + линии уровня ----------
+  const NS = "http://www.w3.org/2000/svg";
+  const gStatic = document.createElementNS(NS, "g");
+  relief.root.insertBefore(gStatic, relief.root.children[2]);
+  const G = 130;
+  function hexRgb(col) {
+    col = col.trim();
+    if (col[0] === "#") { const n = parseInt(col.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+    const m = col.match(/\d+/g); return m ? m.slice(0, 3).map(Number) : [128, 128, 128];
+  }
+  function buildStatic() {
+    const { WR, BR } = view();
+    relief.setX(WR); relief.setY(BR);
+    relief.x.label = state.std ? "наклон w при стандартизованном признаке" : "наклон w, тыс. ₽ за неделю";
+    gStatic.innerHTML = "";
+    const gw = UI.linspace(WR[0], WR[1], G), gb = UI.linspace(BR[0], BR[1], G);
+    const Lg = gb.map((b) => gw.map((w) => fullLoss(w, b)));
+    const levels = [1.05, 1.3, 2, 4, 8, 16, 32, 64, 128].map((k) => k * Lmin);
+    const cv = document.createElement("canvas"); cv.width = G; cv.height = G;
+    const ctx = cv.getContext("2d"), img = ctx.createImageData(G, G);
+    const s1 = hexRgb(UI.color("series-1")), bg = hexRgb(UI.color("surface-1"));
+    const lmax = Math.log(levels[levels.length - 1] / Lmin);
+    for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
+      const t = Math.min(1, Math.log(Lg[j][i] / Lmin) / lmax), al = 0.85 * (1 - Math.pow(t, 0.75)) + 0.06;
+      const p = ((G - 1 - j) * G + i) * 4;
+      for (let k = 0; k < 3; k++) img.data[p + k] = Math.round(bg[k] * (1 - al) + s1[k] * al * 0.85);
+      img.data[p + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+    const im = document.createElementNS(NS, "image");
+    const x0 = relief.sx(WR[0]), x1 = relief.sx(WR[1]), y0 = relief.sy(BR[1]), y1 = relief.sy(BR[0]);
+    im.setAttribute("href", cv.toDataURL());
+    im.setAttribute("x", x0); im.setAttribute("y", y0); im.setAttribute("width", x1 - x0); im.setAttribute("height", y1 - y0);
+    im.setAttribute("preserveAspectRatio", "none");
+    gStatic.appendChild(im);
+    levels.forEach((level) => {
+      let d = "";
+      for (let j = 0; j < G - 1; j++) for (let i = 0; i < G - 1; i++) {
+        const v0 = Lg[j][i], v1 = Lg[j][i + 1], v2 = Lg[j + 1][i + 1], v3 = Lg[j + 1][i], pts = [];
+        const edge = (va, vb, xa, ya, xb, yb) => { if ((va < level) !== (vb < level)) { const t = (level - va) / (vb - va); pts.push([xa + (xb - xa) * t, ya + (yb - ya) * t]); } };
+        edge(v0, v1, gw[i], gb[j], gw[i + 1], gb[j]);
+        edge(v1, v2, gw[i + 1], gb[j], gw[i + 1], gb[j + 1]);
+        edge(v2, v3, gw[i + 1], gb[j + 1], gw[i], gb[j + 1]);
+        edge(v3, v0, gw[i], gb[j + 1], gw[i], gb[j]);
+        for (let k = 0; k + 1 < pts.length; k += 2) d += "M" + relief.sx(pts[k][0]).toFixed(1) + "," + relief.sy(pts[k][1]).toFixed(1) + "L" + relief.sx(pts[k + 1][0]).toFixed(1) + "," + relief.sy(pts[k + 1][1]).toFixed(1);
+      }
+      const p = document.createElementNS(NS, "path");
+      p.setAttribute("d", d); p.setAttribute("fill", "none");
+      p.setAttribute("stroke", "var(--surface-1)"); p.setAttribute("stroke-width", "0.8"); p.setAttribute("opacity", "0.9");
+      gStatic.appendChild(p);
+    });
+  }
+  function rebuild() { buildStatic(); draw(); }
+  if (window.matchMedia) window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", rebuild);
+
+  // Курсор над рельефом: координаты по x и y
+  let mouse = [NaN, NaN];
+  relief.wrap.addEventListener("mousemove", (ev) => {
+    const r = relief.root.getBoundingClientRect(), { BR } = view();
+    const px = ((ev.clientX - r.left) / r.width) * relief.W, py = ((ev.clientY - r.top) / r.height) * relief.H;
+    mouse = [relief.ix(px), BR[0] + ((relief.H - relief.m.b - py) / (relief.H - relief.m.t - relief.m.b)) * (BR[1] - BR[0])];
+  }, true);
+
+  // ---------- мини-пакетный спуск ----------
+  function sgd(B, lr, steps) {
+    const r = UI.rng(1000 + state.shuffleSeed);
+    const idx = new Int32Array(N); for (let i = 0; i < N; i++) idx[i] = i;
+    let w = view().start[0], b = view().start[1], pos = N;
+    const path = [[w, b]], batchL = [], fullL = [fullLoss(w, b)];
+    let diverged = false;
+    for (let t = 0; t < steps; t++) {
+      if (pos >= N) { // новая эпоха: перемешать (Фишер — Йетс)
+        for (let i = N - 1; i > 0; i--) { const j = Math.floor(r.uniform() * (i + 1)), tmp = idx[i]; idx[i] = idx[j]; idx[j] = tmp; }
+        pos = 0;
+      }
+      const end = Math.min(pos + B, N);
+      let gw = 0, gb = 0, se = 0;
+      for (let k = pos; k < end; k++) { const i = idx[k], e = ys[i] - w * Xcur[i] - b; gw += e * Xcur[i]; gb += e; se += e * e; }
+      const m = end - pos; pos = end;
+      batchL.push(se / m);
+      w += lr * 2 * gw / m; b += lr * 2 * gb / m;
+      if (!isFinite(w) || !isFinite(b) || Math.abs(w) > 1e6 || Math.abs(b) > 1e6) { diverged = true; break; }
+      path.push([w, b]); fullL.push(fullLoss(w, b));
+    }
+    return { path, batchL, fullL, diverged };
+  }
+
+  function draw() {
+    const B = BATCHES[state.bi], lr = LRS[state.li], steps = state.steps;
+    const { WR, BR, start } = view();
+    const run = sgd(B, lr, steps);
+    const n = run.path.length - 1;               // сделано шагов
+    const perEpoch = Math.ceil(N / B);
+    const growing = run.diverged || run.fullL[run.fullL.length - 1] > run.fullL[0];
+
+    stats.set("epoch", UI.num(perEpoch));
+    const seen = Math.floor(n / perEpoch) * N + (n % perEpoch) * B;   // последний пакет эпохи может быть неполным
+    stats.set("seen", UI.num(seen) + " (" + UI.num(seen / N, seen / N < 10 ? 2 : 1) + " эп.)");
+    if (growing) { stats.set("exc", "растёт без предела"); stats.set("sdw", "—"); }
+    else {
+      const k0 = Math.floor(0.8 * run.fullL.length);
+      let ex = 0; for (let i = k0; i < run.fullL.length; i++) ex += run.fullL[i] - Lmin;
+      ex /= run.fullL.length - k0;
+      stats.set("exc", UI.num(ex, ex < 0.001 ? 5 : ex < 1 ? 4 : 2));
+      const half = run.path.slice(Math.floor(run.path.length / 2)).map((p) => p[0]);
+      stats.set("sdw", UI.num(UI.sd(half), 4));
+    }
+
+    // Рельеф и траектория
+    relief.clear();
+    const pad = [(WR[1] - WR[0]) * 0.03, (BR[1] - BR[0]) * 0.03];
+    const inside = (p) => p[0] >= WR[0] - pad[0] && p[0] <= WR[1] + pad[0] && p[1] >= BR[0] - pad[1] && p[1] <= BR[1] + pad[1];
+    const clip = (p) => [Math.max(WR[0] - pad[0], Math.min(WR[1] + pad[0], p[0])), Math.max(BR[0] - pad[1], Math.min(BR[1] + pad[1], p[1]))];
+    const cut = run.path.findIndex((p) => !inside(p));
+    const shown = cut < 0 ? run.path : run.path.slice(0, cut + 1).map(clip);
+    if (shown.length > 1) relief.line(shown, { color: "--series-2", width: B === 1 ? 1 : 1.5, top: true, opacity: 0.9 });
+    relief.points([opt], { color: "var(--truth)", r: 5.5, top: true });
+    relief.text(opt[0], opt[1], "минимум", { dx: 9, dy: -9 });
+    relief.points([start], { color: "var(--text-secondary)", r: 5.5, top: true });
+    relief.text(start[0], start[1], "старт", { dx: 9, dy: 14 });
+    if (cut >= 0 || growing) relief.text(WR[1], BR[1], "спуск улетает: траектория ушла за край рельефа", { anchor: "end", dx: -8, dy: 16, weight: 600 });
+    relief.hover(() => {
+      const [w, b] = mouse;
+      if (!(w >= WR[0] && w <= WR[1] && b >= BR[0] && b <= BR[1])) return null;
+      return { html: "w = " + UI.num(w, 2) + ", b = " + UI.num(b, 2) + "<br>MSE по всем данным = " + UI.num(fullLoss(w, b), 3) };
+    });
+
+    // Кривые потерь в логарифмической шкале
+    const lg = (L) => Math.log10(Math.max(L, 1e-6));
+    let lo = lg(Lmin) - 1, hi = lg(Math.max(run.fullL[0], Lmin * 10)) + 0.2;
+    lo = Math.floor(Math.min(lo, lg(Math.max(1e-3, Math.min.apply(null, run.batchL)))));
+    hi = Math.min(Math.ceil(hi), 6);
+    lo = Math.max(lo, -3);
+    const ticks = []; for (let v = lo; v <= hi; v++) ticks.push(v);
+    curve.setX([0, steps]);
+    curve.y.domain = [lo, hi]; curve.y.ticks = ticks;
+    curve.y.format = (v) => (v >= 0 ? UI.num(Math.pow(10, v)) : UI.num(Math.pow(10, v), -v));
+    curve.clear();
+    const cl = (v) => Math.max(lo, Math.min(hi, v));
+    curve.line(run.batchL.map((L, i) => [i + 1, cl(lg(L))]), { color: "var(--context)", width: B === 1 ? 0.8 : 1.2 });
+    curve.line(run.fullL.map((L, i) => [i, cl(lg(L))]), { color: "--series-1", width: 2.2 });
+    curve.hline(lg(Lmin), { color: "var(--truth)", dash: "5 4", width: 1 });
+    if (growing) curve.text(steps, hi, "потери растут без предела", { anchor: "end", dy: 14 });
+    curve.hover((xv) => {
+      const i = Math.round(xv);
+      if (i < 1 || i >= run.fullL.length) return null;
+      return { x: i, html: "<b>шаг " + UI.num(i) + "</b> (эпоха " + (Math.floor((i - 1) / perEpoch) + 1) + ")<br>потери пакета = " + UI.num(run.batchL[i - 1], 3) + "<br>по всем данным = " + UI.num(run.fullL[i], 4) + "<br>w = " + UI.num(run.path[i][0], 3) + ", b = " + UI.num(run.path[i][1], 3) };
+    });
+  }
+
+  makeData();
+  rebuild();
+})();
+</script>
+</body>
+</html>

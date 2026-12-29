@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Н8. Кривые обучения и переобучение — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>Н8. Кривые обучения и переобучение</h1>
+  <p class="lead">Сеть учится угадывать тип поездки — деловая, выходные или отпуск — по 300 анкетам: глубина бронирования, число ночей и ещё 4 посторонних поля выгрузки, которые с типом поездки не связаны. Меняйте ширину сети, число эпох и силу L2 и смотрите, где кривая валидации перестаёт падать и разворачивается вверх.</p>
+
+  <div class="card">
+    <div class="controls" id="row1"></div>
+    <div id="status" class="note" style="min-height:1.5em;margin-bottom:6px"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="curves"></div>
+    <div id="legend1"></div>
+    <p class="note">Точка — эпоха с лучшей валидацией: на ней остановила бы обучение ранняя остановка. Вертикальная линия — выбранная эпоха; числа вверху страницы — для неё.</p>
+  </div>
+
+  <div class="card">
+    <div id="ucurve"></div>
+    <div id="legend2"></div>
+    <p class="note">Все ширины сети при выбранной силе L2 и выбранной эпохе. Кривые для остальных настроек досчитываются в фоне.</p>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Поставьте ширину 32 и λ = 0 и ведите ползунок эпох от 1 до 300. На какой эпохе валидация перестаёт падать и начинает расти? Что в это время происходит с обучением?<br>
+      2. На нижнем графике при λ = 0 и 300 эпохах сравните ширину 1, 2 и 64. Где недообучение, где переобучение, где золотая середина? Что делает с широкими сетями ранняя остановка — третья кривая?<br>
+      3. При ширине 32 поднимайте силу L2 от 0 до 0,1. При какой λ валидация перестаёт расти, а при какой обе кривые поднимаются вверх?
+    </div>
+    <p class="note" style="margin-top:10px">Механизм тот же, что в практике урока: деловые поездки бронируют за пару дней на 1–3 ночи, выходные — за две-три недели, отпуск — за два-три месяца или «горящий», но надолго. Сеть проще, чем в уроке: один скрытый слой с ReLU; Adam, шаг 0,01, пакеты по 50. Обучение — 300 анкет, валидация — 500. Данные синтетические, сгенерированы в браузере.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "Н8", lesson: "course/tracks/nn/lesson-n8.md" });
+
+  /* ---------- механизм данных (как в practice_n8.py) ---------- */
+  const PRIOR = [0.30, 0.30, 0.40], P_LAST = 0.45, NMAX = 21, N_JUNK = 4;
+  const COMP = [ // класс, вес в классе, медиана глубины, разброс логарифма, вид ночей
+    [0, 1.0, 3.0, 0.60, "biz"], [1, 1.0, 16.0, 0.45, "wkd"],
+    [2, 1 - P_LAST, 80.0, 0.35, "plan"], [2, P_LAST, 5.0, 0.60, "last"],
+  ];
+  const fact = [1]; for (let i = 1; i < 40; i++) fact.push(fact[i - 1] * i);
+  const pois = (k, lam) => (k < 0 ? 0 : Math.exp(-lam) * Math.pow(lam, k) / fact[k]);
+  function pmfFor(kind) {
+    const p = [];
+    for (let k = 1; k <= NMAX; k++) {
+      if (kind === "biz") p.push(pois(k - 1, 1.3));
+      else if (kind === "wkd") p.push(k === 1 ? 0.2 : k === 2 ? 0.5 : k === 3 ? 0.3 : 0);
+      else if (kind === "plan") p.push(pois(k - 2, 2.0));
+      else p.push(pois(k - 5, 3.0));
+    }
+    const s = UI.sum(p); return p.map((v) => v / s);
+  }
+  const PMF = {}; ["biz", "wkd", "plan", "last"].forEach((k) => { PMF[k] = pmfFor(k); });
+
+  function sample(n, seed) {
+    const r = UI.rng(seed), X = [], Y = [];
+    for (let i = 0; i < n; i++) {
+      const u = r.uniform();
+      const y = u < PRIOR[0] ? 0 : u < PRIOR[0] + PRIOR[1] ? 1 : 2;
+      const c = y === 0 ? COMP[0] : y === 1 ? COMP[1] : (r.uniform() < P_LAST ? COMP[3] : COMP[2]);
+      const depth = Math.min(365, Math.max(0.5, Math.exp(r.normal(Math.log(c[2]), c[3]))));
+      let v = r.uniform(), k = 0, acc = PMF[c[4]][0];
+      while (v > acc && k < NMAX - 1) { k += 1; acc += PMF[c[4]][k]; }
+      const row = [Math.log(depth), k + 1];
+      for (let j = 0; j < N_JUNK; j++) row.push(r.normal());       // посторонние поля: чистый шум
+      X.push(row); Y.push(y);
+    }
+    return { X, Y };
+  }
+  const npdf = (x, m, s) => Math.exp(-0.5 * ((x - m) / s) ** 2) / (s * Math.sqrt(2 * Math.PI));
+  function posterior(ld, nights) {
+    const k = Math.min(NMAX, Math.max(1, Math.round(nights))) - 1, like = [0, 0, 0];
+    COMP.forEach(([cl, w, med, sd, kind]) => { like[cl] += w * npdf(ld, Math.log(med), sd) * PMF[kind][k]; });
+    const post = like.map((v, i) => v * PRIOR[i]), s = UI.sum(post) || 1;
+    return post.map((v) => v / s);
+  }
+
+  const TR = sample(300, 11), VA = sample(500, 12);
+  const D = 2 + N_JUNK;
+  const mu = [], sd = [];
+  for (let j = 0; j < D; j++) { const col = TR.X.map((r) => r[j]); mu.push(UI.mean(col)); sd.push(UI.sd(col)); }
+  const toFlat = (X) => { const A = new Float64Array(X.length * D); X.forEach((r, i) => r.forEach((v, j) => { A[i * D + j] = (v - mu[j]) / sd[j]; })); return A; };
+  const Xtr = toFlat(TR.X), Xva = toFlat(VA.X), Ytr = TR.Y, Yva = VA.Y;
+  const CE_CEIL = UI.mean(VA.X.map((r, i) => -Math.log(posterior(r[0], r[1])[Yva[i]] + 1e-12)));
+
+  /* ---------- сеть: D → H → 3, ReLU; Adam; L2 на веса ---------- */
+  const WIDTHS = [1, 2, 4, 8, 16, 32, 64], LAMS = [0, 0.001, 0.003, 0.01, 0.03, 0.1];
+  const EPOCHS = 300, BATCH = 50, LR = 0.01, B1 = 0.9, B2 = 0.999;
+
+  function makeRun(H, lam) {
+    const r = UI.rng(1000 + H), P = {};
+    P.W1 = new Float64Array(D * H).map(() => r.normal(0, Math.sqrt(2 / D)));   // инициализация He, как в Н7
+    P.b1 = new Float64Array(H);
+    P.W2 = new Float64Array(H * 3).map(() => r.normal(0, Math.sqrt(2 / H)));
+    P.b2 = new Float64Array(3);
+    const z = (o) => { const out = {}; for (const k in o) out[k] = new Float64Array(o[k].length); return out; };
+    return { H, lam, P, G: z(P), M: z(P), S: z(P), t: 0, epoch: 0, shuffle: UI.rng(77),
+             tr: [], va: [], trAcc: [], vaAcc: [], done: false,
+             Zb: new Float64Array(BATCH * H), Gh: new Float64Array(BATCH * H) };
+  }
+
+  // прямой проход: кросс-энтропия и точность на всём наборе
+  function evaluate(run, X, Y) {
+    const { H, P } = run, n = Y.length, h = new Float64Array(H);
+    let ce = 0, ok = 0;
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < H; j++) {
+        let s = P.b1[j];
+        for (let k = 0; k < D; k++) s += X[i * D + k] * P.W1[k * H + j];
+        h[j] = s > 0 ? s : 0;
+      }
+      const z = [P.b2[0], P.b2[1], P.b2[2]];
+      for (let j = 0; j < H; j++) { const a = h[j]; if (a) { z[0] += a * P.W2[j * 3]; z[1] += a * P.W2[j * 3 + 1]; z[2] += a * P.W2[j * 3 + 2]; } }
+      const m = Math.max(z[0], z[1], z[2]);
+      const lse = m + Math.log(Math.exp(z[0] - m) + Math.exp(z[1] - m) + Math.exp(z[2] - m));
+      ce += lse - z[Y[i]];
+      const am = z[0] >= z[1] ? (z[0] >= z[2] ? 0 : 2) : (z[1] >= z[2] ? 1 : 2);
+      if (am === Y[i]) ok += 1;
+    }
+    return [ce / n, ok / n];
+  }
+
+  function step(run, idx) {
+    const { H, P, G, Zb, Gh } = run, B = idx.length;
+    for (const k in G) G[k].fill(0);
+    for (let bi = 0; bi < B; bi++) {
+      const i = idx[bi];
+      for (let j = 0; j < H; j++) {
+        let s = P.b1[j];
+        for (let k = 0; k < D; k++) s += Xtr[i * D + k] * P.W1[k * H + j];
+        Zb[bi * H + j] = s;
+      }
+      const z = [P.b2[0], P.b2[1], P.b2[2]];
+      for (let j = 0; j < H; j++) { const a = Zb[bi * H + j]; if (a > 0) { z[0] += a * P.W2[j * 3]; z[1] += a * P.W2[j * 3 + 1]; z[2] += a * P.W2[j * 3 + 2]; } }
+      const m = Math.max(z[0], z[1], z[2]);
+      const e = [Math.exp(z[0] - m), Math.exp(z[1] - m), Math.exp(z[2] - m)], s = e[0] + e[1] + e[2];
+      const g = [e[0] / s / B, e[1] / s / B, e[2] / s / B];
+      g[Ytr[i]] -= 1 / B;                                            // градиент по логитам: p − one-hot
+      for (let c = 0; c < 3; c++) G.b2[c] += g[c];
+      for (let j = 0; j < H; j++) {
+        const a = Zb[bi * H + j];
+        if (a > 0) {                                                  // ReLU пропускает градиент, где вход > 0
+          G.W2[j * 3] += a * g[0]; G.W2[j * 3 + 1] += a * g[1]; G.W2[j * 3 + 2] += a * g[2];
+          const gh = g[0] * P.W2[j * 3] + g[1] * P.W2[j * 3 + 1] + g[2] * P.W2[j * 3 + 2];
+          G.b1[j] += gh;
+          for (let k = 0; k < D; k++) G.W1[k * H + j] += Xtr[i * D + k] * gh;
+        }
+      }
+    }
+    if (run.lam) {                                                    // L2: + λ·W к градиенту весов
+      for (let q = 0; q < P.W1.length; q++) G.W1[q] += run.lam * P.W1[q];
+      for (let q = 0; q < P.W2.length; q++) G.W2[q] += run.lam * P.W2[q];
+    }
+    run.t += 1;
+    const c1 = 1 - Math.pow(B1, run.t), c2 = 1 - Math.pow(B2, run.t);
+    for (const k in P) {
+      const p = P[k], gr = G[k], m1 = run.M[k], m2 = run.S[k];
+      for (let q = 0; q < p.length; q++) {
+        m1[q] = B1 * m1[q] + (1 - B1) * gr[q];
+        m2[q] = B2 * m2[q] + (1 - B2) * gr[q] * gr[q];
+        p[q] -= (LR * m1[q] / c1) / (Math.sqrt(m2[q] / c2) + 1e-8);
+      }
+    }
+  }
+
+  function epochOf(run) {
+    const n = Ytr.length, idx = Array.from({ length: n }, (_, i) => i);
+    for (let i = n - 1; i > 0; i--) { const j = Math.floor(run.shuffle.uniform() * (i + 1)); const t = idx[i]; idx[i] = idx[j]; idx[j] = t; }
+    for (let s = 0; s < n; s += BATCH) step(run, idx.slice(s, s + BATCH));
+    run.epoch += 1;
+    const a = evaluate(run, Xtr, Ytr), b = evaluate(run, Xva, Yva);
+    run.tr.push(a[0]); run.trAcc.push(a[1]); run.va.push(b[0]); run.vaAcc.push(b[1]);
+    if (run.epoch >= EPOCHS) run.done = true;
+  }
+
+  const runs = {};
+  const key = (H, li) => H + "_" + li;
+  function getRun(H, li) { const k = key(H, li); if (!runs[k]) runs[k] = makeRun(H, LAMS[li]); return runs[k]; }
+  function bestEpoch(run, upto) {
+    let b = 0; const n = Math.min(upto || run.va.length, run.va.length);
+    for (let e = 1; e < n; e++) if (run.va[e] < run.va[b]) b = e;
+    return b + 1;
+  }
+  function patienceStop(run, patience) {
+    let best = Infinity, stale = 0;
+    for (let e = 0; e < run.va.length; e++) {
+      if (run.va[e] < best) { best = run.va[e]; stale = 0; } else if (++stale >= patience) return e + 1;
+    }
+    return null;
+  }
+
+  /* ---------- элементы управления ---------- */
+  const state = { wi: 5, li: 0, ep: 300 };
+  const row1 = UI.$("#row1");
+  UI.slider(row1, { label: "Нейронов в скрытом слое", min: 0, max: WIDTHS.length - 1, step: 1, value: state.wi, format: (v) => String(WIDTHS[v]), onInput: (v) => { state.wi = v; kick(); draw(); } });
+  UI.slider(row1, { label: "Эпох обучения", min: 1, max: EPOCHS, step: 1, value: state.ep, format: (v) => String(v), onInput: (v) => { state.ep = v; draw(); } });
+  UI.slider(row1, { label: "Сила L2, λ", min: 0, max: LAMS.length - 1, step: 1, value: state.li, format: (v) => (LAMS[v] === 0 ? "0" : UI.num(LAMS[v], 3).replace(/0+$/, "")), onInput: (v) => { state.li = v; kick(); draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "tr", label: "Точность на обучении" },
+    { key: "va", label: "Точность на валидации" },
+    { key: "gap", label: "Кросс-энтропия: обучение / валидация" },
+    { key: "best", label: "Лучшая эпоха по валидации" },
+  ]);
+
+  const LG = (v) => Math.log10(Math.max(4e-4, Math.min(2.5, v)));
+  const yAxis = { domain: [LG(4e-4), LG(2.5)], label: "кросс-энтропия", ticks: [0.001, 0.01, 0.1, 1].map(Math.log10), format: (v) => UI.num(Math.pow(10, v), v < -2.5 ? 3 : v < -1.5 ? 2 : v < -0.5 ? 1 : 0) };
+  const curves = UI.chart(UI.$("#curves"), {
+    height: 320, title: "Кривые обучения (логарифмическая шкала)",
+    x: { domain: [0, EPOCHS], label: "эпоха" }, y: yAxis,
+  });
+  UI.legend(UI.$("#legend1"), [
+    { label: "обучение (300 анкет)", color: "var(--series-1)", kind: "line" },
+    { label: "валидация (500 анкет)", color: "var(--series-2)", kind: "line" },
+    { label: "потолок: истинные вероятности", color: "var(--truth)", kind: "dash" },
+  ]);
+  const uc = UI.chart(UI.$("#ucurve"), {
+    height: 280, title: "Ширина сети: недообучение и переобучение",
+    x: { domain: [-0.3, WIDTHS.length - 0.7], ticks: WIDTHS.map((_, i) => i), format: (v) => String(WIDTHS[Math.round(v)]), label: "нейронов в скрытом слое" }, y: yAxis,
+  });
+  UI.legend(UI.$("#legend2"), [
+    { label: "обучение, выбранная эпоха", color: "var(--series-1)", kind: "line" },
+    { label: "валидация, выбранная эпоха", color: "var(--series-2)", kind: "line" },
+    { label: "валидация в лучшую эпоху (ранняя остановка)", color: "var(--series-3)", kind: "line" },
+  ]);
+
+  function draw() {
+    const run = getRun(WIDTHS[state.wi], state.li);
+    const n = run.va.length, e = Math.min(state.ep, n);
+    curves.clear();
+    curves.hline(LG(CE_CEIL), { color: "var(--truth)", dash: "5 4", width: 1.2, label: "потолок " + UI.num(CE_CEIL, 3) });
+    const pts = (arr) => arr.map((v, i) => [i + 1, LG(v)]);
+    curves.line(pts(run.tr), { color: "--series-1", width: 2.2 });
+    curves.line(pts(run.va), { color: "--series-2", width: 2.2 });
+    if (n) {
+      const b = bestEpoch(run);
+      curves.points([[b, LG(run.va[b - 1])]], { color: "--series-2", r: 5, top: true });
+      curves.vline(state.ep, { color: "var(--text-secondary)", dash: "3 3", width: 1.2, label: "эпоха " + state.ep, anchor: state.ep > EPOCHS * 0.8 ? "end" : "start" });
+      stats.set("tr", UI.pct(run.trAcc[e - 1], 1));
+      stats.set("va", UI.pct(run.vaAcc[e - 1], 1));
+      stats.set("gap", UI.num(run.tr[e - 1], 3) + " / " + UI.num(run.va[e - 1], 3));
+      const stop = patienceStop(run, 20);
+      stats.set("best", run.done || stop ? b + (stop && stop > b ? " (стоп на " + stop + ")" : "") : b + "…");
+    }
+    curves.hover((x) => {
+      const i = Math.max(1, Math.min(n, Math.round(x)));
+      if (!n) return null;
+      return { x: i, html: "<b>эпоха " + i + "</b><br>обучение: " + UI.num(run.tr[i - 1], 3) + " · точность " + UI.pct(run.trAcc[i - 1], 1) + "<br>валидация: " + UI.num(run.va[i - 1], 3) + " · точность " + UI.pct(run.vaAcc[i - 1], 1) };
+    });
+
+    // нижний график: все ширины при текущей λ и выбранной эпохе
+    uc.clear();
+    uc.hline(LG(CE_CEIL), { color: "var(--truth)", dash: "5 4", width: 1.2 });
+    const tr = [], va = [], vb = [], info = [];
+    WIDTHS.forEach((H, i) => {
+      const r = runs[key(H, state.li)];
+      if (!r || r.va.length < state.ep) { info.push(null); return; }
+      const b = bestEpoch(r, state.ep);
+      tr.push([i, LG(r.tr[state.ep - 1])]); va.push([i, LG(r.va[state.ep - 1])]); vb.push([i, LG(r.va[b - 1])]);
+      info.push({ H, tr: r.tr[state.ep - 1], va: r.va[state.ep - 1], vb: r.va[b - 1], b });
+    });
+    [[tr, "--series-1"], [va, "--series-2"], [vb, "--series-3"]].forEach(([p, c]) => {
+      if (p.length > 1) uc.line(p, { color: c, width: 2 });
+      uc.points(p, { color: c, r: 4 });
+    });
+    uc.points([[state.wi, yAxis.domain[0] + 0.05]], { color: "var(--text-secondary)", r: 4 });
+    uc.hover((x) => {
+      const i = Math.round(x);
+      if (i < 0 || i >= WIDTHS.length) return null;
+      const d = info[i];
+      if (!d) return { x: i, html: "<b>ширина " + WIDTHS[i] + "</b><br>ещё считается…" };
+      return { x: i, html: "<b>ширина " + d.H + ", эпоха " + state.ep + "</b><br>обучение: " + UI.num(d.tr, 3) + "<br>валидация: " + UI.num(d.va, 3) + "<br>валидация в лучшую эпоху (" + d.b + "): " + UI.num(d.vb, 3) };
+    });
+
+    const total = WIDTHS.length * LAMS.length;
+    const ready = Object.values(runs).filter((r) => r.done).length;
+    UI.$("#status").textContent = (run.done ? "" : "Сеть обучается: эпоха " + n + " из " + EPOCHS + ". ") +
+      (ready < total ? "Посчитано настроек: " + ready + " из " + total + "." : "Все " + total + " настроек посчитаны.");
+  }
+
+  /* ---------- фоновое обучение: сначала текущая настройка, потом её соседи ---------- */
+  function nextRun() {
+    const order = [[WIDTHS[state.wi], state.li]];
+    WIDTHS.forEach((H) => order.push([H, state.li]));
+    LAMS.forEach((_, li) => order.push([WIDTHS[state.wi], li]));
+    LAMS.forEach((_, li) => WIDTHS.forEach((H) => order.push([H, li])));
+    for (const [H, li] of order) { const r = getRun(H, li); if (!r.done) return r; }
+    return null;
+  }
+  let timer = null, lastDraw = 0;
+  function work() {
+    timer = null;
+    const t0 = performance.now();
+    let r = nextRun(), touched = false;
+    while (r && performance.now() - t0 < 25) {
+      epochOf(r); touched = true;
+      if (r.done) r = nextRun();
+    }
+    if (touched && performance.now() - lastDraw > 120) { draw(); lastDraw = performance.now(); }
+    if (nextRun()) timer = setTimeout(work, 0); else draw();
+  }
+  function kick() { if (!timer) timer = setTimeout(work, 0); }
+
+  draw();
+  kick();
+})();
+</script>
+</body>
+</html>

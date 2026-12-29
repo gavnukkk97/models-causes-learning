@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>К1. Деревья решений — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>К1. Дерево режет плоскость</h1>
+  <p class="lead">Брони отелей «Чемодана» с бесплатной отменой. Дерево решений предсказывает отмену по двум признакам — глубине брони и цене ночи — и делит плоскость на прямоугольники. Меняйте глубину дерева и размер листа и смотрите, где оно ловит закономерность, а где запоминает отдельные брони.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div class="controls" id="buttons"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="plane"></div>
+    <div id="legend1"></div>
+    <p class="note" id="probe">Наведите курсор на плоскость — покажем прогноз дерева и истинную вероятность.</p>
+  </div>
+
+  <div class="card">
+    <div id="err"></div>
+    <div id="legend2"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Ведите глубину дерева от 1 до 10 при минимальном листе 1. Когда прямоугольники перестают описывать закономерность и начинают обводить отдельные точки? Что в этот момент делает ошибка на новых бронях?<br>
+      2. Поставьте глубину 10 и увеличивайте минимальный лист до 50. Куда пропали мелкие прямоугольники и как изменилась ошибка?<br>
+      3. Выберите 300 броней и нажимайте «Другие брони». Насколько меняются границы? Повторите с 3 000 броней.
+    </div>
+    <p class="note" style="margin-top:10px">Ошибка — средний квадрат разницы между обещанной вероятностью и исходом (0 или 1). На плоскости показано не больше 400 броней, дерево учится на всех. Мир проще, чем в практике: два признака, порог по глубине около 32 дней и по цене около 12 тыс. ₽. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "К1", lesson: "course/tracks/tabular/lesson-k1.md" });
+
+  const XMAX = 120, YMIN = 2, YMAX = 20, DMAX = 12;
+  const LEAVES = [1, 2, 5, 10, 20, 50, 100];
+  const state = { depth: 3, leafIdx: 0, n: 1000, seed: 3, truth: false };
+  const truthP = (x, y) => UI.logistic(-2.4 + 2.2 * UI.logistic((x - 32) / 3) + 1.2 * UI.logistic((y - 12) / 0.5));
+
+  let D = null, root = null, curve = [];
+  const TEST = (function () {           // 2 000 новых броней с известной вероятностью — всегда одни и те же
+    const r = UI.rng(777), out = [];
+    for (let i = 0; i < 2000; i++) { const x = r.uniform() * XMAX, y = YMIN + r.uniform() * (YMAX - YMIN); out.push([x, y, truthP(x, y)]); }
+    return out;
+  })();
+  const CEIL = UI.mean(TEST.map((t) => t[2] * (1 - t[2])));
+
+  function makeData() {
+    const r = UI.rng(state.seed * 101 + 7);
+    const x = new Float64Array(state.n), y = new Float64Array(state.n), t = new Uint8Array(state.n);
+    for (let i = 0; i < state.n; i++) {
+      x[i] = r.uniform() * XMAX; y[i] = YMIN + r.uniform() * (YMAX - YMIN);
+      t[i] = r.uniform() < truthP(x[i], y[i]) ? 1 : 0;
+    }
+    D = { x, y, t };
+  }
+
+  // Жадное дерево: на каждом шаге лучший порог из двух признаков. Узел хранит долю отмен,
+  // поэтому дерево меньшей глубины — это то же дерево, обрезанное по уровню.
+  function grow(idx, depth, L) {
+    const n = idx.length;
+    let s = 0;
+    for (let i = 0; i < n; i++) s += D.t[idx[i]];
+    const node = { p: s / n, n };
+    if (depth === 0 || n < 2 * L || s === 0 || s === n) return node;
+    let best = s * s / n + 1e-9, f = -1, cut = 0;
+    for (let k = 0; k < 2; k++) {
+      const v = k ? D.y : D.x;
+      const o = Array.from(idx).sort((a, b) => v[a] - v[b]);
+      let sl = 0;
+      for (let i = 1; i < n; i++) {
+        sl += D.t[o[i - 1]];
+        if (i < L || n - i < L || v[o[i]] === v[o[i - 1]]) continue;
+        const g = sl * sl / i + (s - sl) * (s - sl) / (n - i);
+        if (g > best) { best = g; f = k; cut = (v[o[i]] + v[o[i - 1]]) / 2; }
+      }
+    }
+    if (f < 0) return node;
+    const v = f ? D.y : D.x, a = [], b = [];
+    for (let i = 0; i < n; i++) (v[idx[i]] <= cut ? a : b).push(idx[i]);
+    node.f = f; node.cut = cut;
+    node.l = grow(a, depth - 1, L); node.r = grow(b, depth - 1, L);
+    return node;
+  }
+  function predict(node, x, y, depth) {
+    while (node.l && depth-- > 0) node = (node.f ? y : x) <= node.cut ? node.l : node.r;
+    return node.p;
+  }
+  function leaves(node, depth, b, out) {
+    if (!node.l || depth === 0) { out.push([b, node]); return out; }
+    const [x0, x1, y0, y1] = b;
+    if (node.f) { leaves(node.l, depth - 1, [x0, x1, y0, node.cut], out); leaves(node.r, depth - 1, [x0, x1, node.cut, y1], out); }
+    else { leaves(node.l, depth - 1, [x0, node.cut, y0, y1], out); leaves(node.r, depth - 1, [node.cut, x1, y0, y1], out); }
+    return out;
+  }
+
+  function fit() {
+    root = grow(Array.from({ length: state.n }, (_, i) => i), DMAX, LEAVES[state.leafIdx]);
+    curve = [];
+    for (let d = 1; d <= DMAX; d++) {
+      let a = 0, b = 0;
+      for (let i = 0; i < state.n; i++) { const e = predict(root, D.x[i], D.y[i], d) - D.t[i]; a += e * e; }
+      TEST.forEach((t) => { const e = predict(root, t[0], t[1], d) - t[2]; b += e * e; });
+      curve.push([d, a / state.n, CEIL + b / TEST.length]);
+    }
+  }
+
+  // ---------- элементы управления ----------
+  const ctl = UI.$("#controls");
+  UI.slider(ctl, { label: "Глубина дерева", min: 1, max: DMAX, step: 1, value: state.depth, onInput: (v) => { state.depth = v; draw(); } });
+  UI.slider(ctl, { label: "Минимальный лист, броней", min: 0, max: LEAVES.length - 1, step: 1, value: state.leafIdx, format: (v) => String(LEAVES[v]), onInput: (v) => { state.leafIdx = v; fit(); draw(); } });
+  UI.select(ctl, { label: "Броней в обучении", value: state.n, options: [300, 1000, 3000].map((v) => ({ value: v, label: UI.num(v) })), onChange: (v) => { state.n = Number(v); makeData(); fit(); draw(); } });
+  const btn = UI.$("#buttons");
+  UI.button(btn, { label: "Другие брони", primary: true, onClick: () => { state.seed += 1; makeData(); fit(); draw(); } });
+  UI.check(btn, { label: "Показать истинную вероятность вместо дерева", checked: false, onChange: (v) => { state.truth = v; draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "leaves", label: "Листьев" },
+    { key: "train", label: "Ошибка на обучении" },
+    { key: "new", label: "Ошибка на новых бронях" },
+    { key: "best", label: "Лучшая глубина" },
+  ]);
+
+  const plane = UI.chart(UI.$("#plane"), {
+    height: 380, title: "Плоскость признаков",
+    x: { domain: [0, XMAX], label: "глубина брони, дней" },
+    y: { domain: [YMIN, YMAX], label: "цена за ночь, тыс. ₽" },
+  });
+  UI.legend(UI.$("#legend1"), [
+    { label: "чем темнее прямоугольник, тем выше вероятность отмены", color: "var(--series-1)", kind: "area" },
+    { label: "отменённая бронь", color: "var(--series-2)", kind: "dot" },
+    { label: "неотменённая", color: "var(--context)", kind: "dot" },
+  ]);
+  const err = UI.chart(UI.$("#err"), {
+    height: 270, title: "Ошибка при разной глубине",
+    x: { domain: [0.5, DMAX + 0.5], label: "глубина дерева", ticks: UI.linspace(1, DMAX, DMAX) },
+    y: { domain: [0, 0.35], label: "ошибка вероятности" },
+  });
+  UI.legend(UI.$("#legend2"), [
+    { label: "новые брони", color: "var(--series-1)", kind: "line" },
+    { label: "брони, на которых учились", color: "var(--context)", kind: "line" },
+    { label: "потолок: истинные вероятности", color: "var(--truth)", kind: "dash" },
+  ]);
+
+  const shade = (p) => 0.06 + 0.84 * p;
+  function draw() {
+    const lf = leaves(root, state.depth, [0, XMAX, YMIN, YMAX], []);
+    const row = curve[state.depth - 1];
+    const best = curve.reduce((a, b) => (b[2] < a[2] ? b : a));
+    stats.set("leaves", UI.num(lf.length));
+    stats.set("train", UI.num(row[1], 3));
+    stats.set("new", UI.num(row[2], 3));
+    stats.set("best", String(best[0]) + " (" + UI.num(best[2], 3) + ")");
+
+    plane.clear();
+    if (state.truth) {
+      const nx = 30, ny = 18;
+      for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
+        const x0 = XMAX * i / nx, x1 = XMAX * (i + 1) / nx, y0 = YMIN + (YMAX - YMIN) * j / ny, y1 = YMIN + (YMAX - YMIN) * (j + 1) / ny;
+        plane.rect(x0, y0, x1, y1, { color: "--series-1", opacity: shade(truthP((x0 + x1) / 2, (y0 + y1) / 2)) });
+      }
+    } else {
+      lf.forEach(([b, node]) => {
+        const e = plane.rect(b[0], b[2], b[1], b[3], { color: "--series-1", opacity: shade(node.p) });
+        e.setAttribute("stroke", "var(--surface-1)"); e.setAttribute("stroke-width", lf.length > 60 ? 0.5 : 1.5);
+      });
+    }
+    const pts = [];
+    for (let i = 0; i < Math.min(400, state.n); i++) pts.push([D.x[i], D.y[i], D.t[i] ? "--series-2" : "--context"]);
+    plane.points(pts, { r: 2.6, ring: 0.6, opacity: 0.95 });
+
+    err.clear();
+    err.hline(CEIL, { color: "var(--truth)" });
+    err.line(curve.map((c) => [c[0], c[1]]), { color: "--context" });
+    err.line(curve.map((c) => [c[0], c[2]]), { color: "--series-1" });
+    err.points([[state.depth, row[1]]], { color: "--context", r: 5 });
+    err.points([[state.depth, row[2]]], { color: "--series-1", r: 6 });
+    err.hover((x) => {
+      const c = curve[Math.max(0, Math.min(DMAX - 1, Math.round(x) - 1))];
+      return { x: c[0], html: "<b>глубина " + c[0] + "</b><br>на новых: " + UI.num(c[2], 3) + "<br>на обучении: " + UI.num(c[1], 3) };
+    });
+  }
+
+  plane.root.addEventListener("mousemove", (ev) => {
+    const r = plane.root.getBoundingClientRect();
+    const px = (ev.clientX - r.left) / r.width * plane.W, py = (ev.clientY - r.top) / r.height * plane.H;
+    const x = plane.ix(px), y = YMIN + (plane.H - plane.m.b - py) / (plane.H - plane.m.t - plane.m.b) * (YMAX - YMIN);
+    if (x < 0 || x > XMAX || y < YMIN || y > YMAX) return;
+    UI.$("#probe").textContent = "За " + UI.num(x) + " дн. до заезда, " + UI.num(y, 1) + " тыс. ₽ за ночь: дерево обещает " +
+      UI.pct(predict(root, x, y, state.depth), 0) + ", на самом деле " + UI.pct(truthP(x, y), 0) + ".";
+  });
+
+  makeData(); fit(); draw();
+})();
+</script>
+</body>
+</html>

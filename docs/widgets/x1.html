@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Х1. Регуляризация = априор — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>Х1. Регуляризация = априор</h1>
+  <p class="lead">Прогноз недельного спроса «Чемодана» по 25 признакам. Двигайте силу штрафа λ — это то же самое, что ширина априора τ на веса: λ = σ²/τ². Веса стягиваются к нулю, ошибка на обучении растёт, а ошибка на новых неделях сначала падает, потом растёт.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div class="controls" id="buttons"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="coef"></div>
+    <div id="legend1"></div>
+  </div>
+
+  <div class="card">
+    <div id="err"></div>
+    <div id="legend2"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Штраф L2: ведите λ от самого слабого к самому сильному. Ошибка на обучении растёт всё время, а где минимум ошибки на новых неделях — и далеко ли он от σ²/τ² истинного мира?<br>
+      2. Переключите штраф на L1. Веса обнуляются по одному; сравните наименьшую ошибку на новых неделях с L2 — и подумайте, какой априор ближе к тому, как устроены истинные веса.<br>
+      3. Увеличьте историю с 40 до 200 недель. Насколько теперь важна сила штрафа и как меняется выигрыш от регуляризации?
+    </div>
+    <p class="note" style="margin-top:10px">Истинные веса — из Normal(0; 0,3), шум недели σ = 1, соседние признаки связаны с корреляцией 0,5. Ошибка на новых неделях — ожидаемая, посчитана точно по известному миру: σ² + (w − w*)ᵀΣ(w − w*). Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "Х1", lesson: "course/tracks/bridges/lesson-x1.md" });
+
+  const P = 25, SIGMA = 1, TAU = 0.3, NMAX = 200;
+  const state = { pen: "l2", logLam: 0, n: 40, seed: 11, showTruth: true };
+  const LOGS = UI.linspace(-2, 3, 61);
+
+  // ---------- линейная алгебра ----------
+  function chol(A) {
+    const n = A.length, L = A.map(() => new Array(n).fill(0));
+    for (let i = 0; i < n; i++) for (let j = 0; j <= i; j++) {
+      let s = A[i][j];
+      for (let k = 0; k < j; k++) s -= L[i][k] * L[j][k];
+      L[i][j] = i === j ? Math.sqrt(Math.max(s, 1e-12)) : s / L[j][j];
+    }
+    return L;
+  }
+  function solveChol(L, b) {
+    const n = b.length, z = new Array(n), x = new Array(n);
+    for (let i = 0; i < n; i++) { let s = b[i]; for (let k = 0; k < i; k++) s -= L[i][k] * z[k]; z[i] = s / L[i][i]; }
+    for (let i = n - 1; i >= 0; i--) { let s = z[i]; for (let k = i + 1; k < n; k++) s -= L[k][i] * x[k]; x[i] = s / L[i][i]; }
+    return x;
+  }
+
+  const SIG = [];
+  for (let i = 0; i < P; i++) { SIG.push([]); for (let j = 0; j < P; j++) SIG[i].push(Math.pow(0.5, Math.abs(i - j))); }
+  const CS = chol(SIG);
+
+  let wTrue, Xall, yall, order;
+  function makeWorld() {
+    const rng = UI.rng(state.seed);
+    wTrue = Array.from({ length: P }, () => rng.normal(0, TAU));
+    Xall = []; yall = [];
+    for (let i = 0; i < NMAX; i++) {
+      const z = Array.from({ length: P }, () => rng.normal());
+      const x = CS.map((row) => row.reduce((s, v, k) => s + v * z[k], 0));
+      Xall.push(x);
+      yall.push(x.reduce((s, v, k) => s + v * wTrue[k], 0) + rng.normal(0, SIGMA));
+    }
+    order = wTrue.map((v, i) => i).sort((a, b) => wTrue[a] - wTrue[b]);
+  }
+
+  let XtX, Xty, colSq, X, y;
+  function prepare() {
+    X = Xall.slice(0, state.n); y = yall.slice(0, state.n);
+    XtX = []; Xty = []; colSq = [];
+    for (let a = 0; a < P; a++) {
+      XtX.push(new Array(P).fill(0));
+      let s = 0; for (let i = 0; i < X.length; i++) s += X[i][a] * y[i]; Xty.push(s);
+    }
+    for (let i = 0; i < X.length; i++) for (let a = 0; a < P; a++) for (let b = a; b < P; b++) XtX[a][b] += X[i][a] * X[i][b];
+    for (let a = 0; a < P; a++) { for (let b = 0; b < a; b++) XtX[a][b] = XtX[b][a]; colSq.push(XtX[a][a]); }
+  }
+  function ridge(lam) {
+    const A = XtX.map((row, i) => row.map((v, j) => v + (i === j ? lam : 0)));
+    return solveChol(chol(A), Xty);
+  }
+  // L1: минимум ||y − Xw||² + λ·Σ|w| покоординатным спуском (через XᵀX, без остатков)
+  function lasso(lam, w0) {
+    const w = w0 ? w0.slice() : new Array(P).fill(0);
+    for (let sweep = 0; sweep < 400; sweep++) {
+      let maxd = 0;
+      for (let j = 0; j < P; j++) {
+        let rho = Xty[j];
+        for (let k = 0; k < P; k++) if (k !== j) rho -= XtX[j][k] * w[k];
+        const t = lam / 2;
+        const nw = rho > t ? (rho - t) / colSq[j] : rho < -t ? (rho + t) / colSq[j] : 0;
+        maxd = Math.max(maxd, Math.abs(nw - w[j]));
+        w[j] = nw;
+      }
+      if (maxd < 1e-7) break;
+    }
+    return w;
+  }
+  function rmseTrain(w) {
+    let s = 0;
+    for (let i = 0; i < X.length; i++) { const d = y[i] - X[i].reduce((a, v, k) => a + v * w[k], 0); s += d * d; }
+    return Math.sqrt(s / X.length);
+  }
+  function rmseNew(w) {   // ожидаемая ошибка на новых неделях: σ² + (w − w*)ᵀΣ(w − w*)
+    const d = w.map((v, k) => v - wTrue[k]);
+    let q = 0; for (let a = 0; a < P; a++) for (let b = 0; b < P; b++) q += d[a] * SIG[a][b] * d[b];
+    return Math.sqrt(SIGMA * SIGMA + q);
+  }
+  function priorSd(lam) { return state.pen === "l2" ? SIGMA / Math.sqrt(lam) : Math.SQRT2 * 2 * SIGMA * SIGMA / lam; }
+
+  let path = null;
+  function computePath() {
+    // для L1 — от сильного штрафа к слабому, с тёплым стартом
+    const lams = LOGS.map((l) => Math.pow(10, l));
+    const ws = new Array(lams.length);
+    if (state.pen === "l2") lams.forEach((l, i) => { ws[i] = ridge(l); });
+    else { let w = null; for (let i = lams.length - 1; i >= 0; i--) { w = lasso(lams[i], w); ws[i] = w; } }
+    path = LOGS.map((l, i) => ({ log: l, w: ws[i], tr: rmseTrain(ws[i]), nw: rmseNew(ws[i]) }));
+  }
+
+  // ---------- элементы управления ----------
+  const ctl = UI.$("#controls");
+  UI.select(ctl, {
+    label: "Штраф", value: state.pen,
+    options: [{ value: "l2", label: "L2 — нормальный априор" }, { value: "l1", label: "L1 — априор Лапласа" }],
+    onChange: (v) => { state.pen = v; computePath(); draw(); },
+  });
+  UI.slider(ctl, { label: "Сила штрафа λ", min: -2, max: 3, step: 0.05, value: state.logLam, format: (v) => UI.num(Math.pow(10, v), v < 0 ? 2 : v < 1 ? 1 : 0), onInput: (v) => { state.logLam = v; draw(); } });
+  UI.slider(ctl, { label: "Недель истории", min: 20, max: 200, step: 10, value: state.n, onInput: (v) => { state.n = v; prepare(); computePath(); draw(); } });
+  const btns = UI.$("#buttons");
+  UI.button(btns, { label: "Новые данные", onClick: () => { state.seed += 1; makeWorld(); prepare(); computePath(); draw(); } });
+  UI.check(btns, { label: "показать истинные веса", checked: state.showTruth, onChange: (v) => { state.showTruth = v; draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "tau", label: "Ширина априора (ст. откл.)" },
+    { key: "tr", label: "RMSE на обучении" },
+    { key: "nw", label: "RMSE на новых неделях" },
+    { key: "z", label: "Нулей / наибольший |вес|" },
+  ]);
+
+  const coef = UI.chart(UI.$("#coef"), {
+    height: 290, title: "Веса 25 признаков (упорядочены по истинному весу)",
+    x: { domain: [0.3, 25.7], ticks: [1, 5, 10, 15, 20, 25], label: "признак" },
+    y: { domain: [-1, 1], label: "вес" },
+  });
+  UI.legend(UI.$("#legend1"), [
+    { label: "оценка при текущем λ", color: "var(--series-1)", kind: "area" },
+    { label: "истинный вес", color: "var(--truth)", kind: "dot" },
+  ]);
+  const err = UI.chart(UI.$("#err"), {
+    height: 300, title: "Ошибка прогноза в зависимости от силы штрафа",
+    x: { domain: [-2, 3], ticks: [-2, -1, 0, 1, 2, 3], format: (v) => UI.num(Math.pow(10, v), v < 0 ? 2 : 0), label: "сила штрафа λ (логарифмическая шкала)" },
+    y: { domain: [0, 2], label: "RMSE" },
+  });
+  UI.legend(UI.$("#legend2"), [
+    { label: "на обучении", color: "var(--context)", kind: "line" },
+    { label: "на новых неделях", color: "var(--series-1)", kind: "line" },
+    { label: "текущее λ", color: "var(--text-secondary)", kind: "dash" },
+    { label: "шум σ и σ²/τ² истинного мира", color: "var(--truth)", kind: "dash" },
+  ]);
+
+  function draw() {
+    const lam = Math.pow(10, state.logLam);
+    const w = state.pen === "l2" ? ridge(lam) : lasso(lam, nearestW(state.logLam));
+    const tr = rmseTrain(w), nw = rmseNew(w);
+    const zeros = w.filter((v) => v === 0).length;
+    const maxw = Math.max.apply(null, w.map(Math.abs));
+    stats.set("tau", UI.num(priorSd(lam), 3));
+    stats.set("tr", UI.num(tr, 3));
+    stats.set("nw", UI.num(nw, 3));
+    stats.set("z", (state.pen === "l1" ? zeros : "—") + " / " + UI.num(maxw, 2));
+
+    // веса
+    const ylim = Math.max(0.8, 1.1 * Math.max(maxw, Math.max.apply(null, wTrue.map(Math.abs))));
+    coef.setY([-ylim, ylim]);
+    coef.clear();
+    coef.hline(0, { color: "var(--axis)", dash: "", width: 1 });
+    coef.bars(order.map((k, i) => [i + 1, w[k]]), { width: 0.7, color: "--series-1", opacity: 0.85 });
+    if (state.showTruth) coef.points(order.map((k, i) => [i + 1, wTrue[k]]), { r: 3.5, color: "var(--truth)" });
+    coef.hover((x) => {
+      const i = Math.round(x);
+      if (i < 1 || i > P) return null;
+      const k = order[i - 1];
+      return { x: i, html: "<b>признак " + i + "</b><br>оценка: " + UI.num(w[k], 3) + (state.showTruth ? "<br>истина: " + UI.num(wTrue[k], 3) : "") };
+    });
+
+    // ошибки
+    const ymax = Math.max.apply(null, path.map((p) => Math.max(p.tr, p.nw)));
+    const ymin = Math.min.apply(null, path.map((p) => Math.min(p.tr, p.nw)));
+    err.setY([Math.max(0, Math.floor((ymin - 0.1) * 10) / 10), Math.ceil((ymax + 0.1) * 10) / 10]);
+    err.clear();
+    err.line(path.map((p) => [p.log, p.tr]), { color: "--context", width: 2 });
+    err.line(path.map((p) => [p.log, p.nw]), { color: "--series-1", width: 2.5 });
+    err.hline(SIGMA, { color: "var(--truth)", dash: "2 3", width: 1 });
+    if (state.pen === "l2") {
+      const lt = Math.log10(SIGMA * SIGMA / (TAU * TAU));
+      err.vline(lt, { color: "var(--truth)", dash: "2 3", width: 1 });
+      err.text(lt, err.y.domain[0], "σ²/τ² = " + UI.num(SIGMA * SIGMA / (TAU * TAU), 1), { anchor: "start", dx: 5, dy: -8, cls: "dlabel secondary" });
+    }
+    err.vline(state.logLam, { color: "var(--text-secondary)", label: "λ = " + UI.num(lam, lam < 1 ? 2 : 1) });
+    err.points([[state.logLam, nw]], { r: 5, color: "var(--series-1)", top: true });
+    let best = path[0]; path.forEach((p) => { if (p.nw < best.nw) best = p; });
+    err.points([[best.log, best.nw]], { r: 3.5, color: "var(--truth)", top: true });
+    err.hover((x) => {
+      const p = UI.nearest(path.map((q) => [q.log, q]), x)[1];
+      const l = Math.pow(10, p.log);
+      return { x: p.log, html: "<b>λ = " + UI.num(l, l < 1 ? 2 : 1) + "</b><br>ширина априора: " + UI.num(priorSd(l), 3) + "<br>на обучении: " + UI.num(p.tr, 3) + "<br>на новых: " + UI.num(p.nw, 3) };
+    });
+  }
+  function nearestW(lg) { return UI.nearest(path.map((q) => [q.log, q.w]), lg)[1]; }
+
+  makeWorld(); prepare(); computePath(); draw();
+})();
+</script>
+</body>
+</html>

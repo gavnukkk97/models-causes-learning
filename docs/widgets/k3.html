@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>К3. От вероятности к решению — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>К3. Порог и деньги</h1>
+  <p class="lead">Модель даёт каждой брони вероятность отмены. «Чемодан» звонит тем, у кого она не ниже порога: звонок стоит денег, часть отмен удаётся предотвратить. Двигайте порог и смотрите, как меняются ошибки и прибыль.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div class="controls" id="economy"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="hist"></div>
+    <div id="legend1"></div>
+  </div>
+
+  <div class="card">
+    <div id="money"></div>
+    <div id="legend2"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Поставьте порог 50% и ведите его влево. Как меняются полнота, точность и доля верных ответов? Где прибыль наибольшая — и совпадает ли это место с порогом окупаемости?<br>
+      2. Поднимите цену звонка со 150 до 400 ₽. Куда сдвинулась вершина? Сколько теряет тот, кто оставил прежний порог?<br>
+      3. Переключите модель на «выровненные классы». ROC AUC тот же. Что стало с прибылью на пороге окупаемости и куда уехала вершина?
+    </div>
+    <p class="note" style="margin-top:10px">Порог окупаемости = цена звонка / (доля удержанных × комиссия). Комиссия у всех броней здесь одинаковая. Все три модели ставят клиентов в одном и том же порядке, различается только шкала вероятностей. Числа посчитаны по формулам, без случайности; данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "К3", lesson: "course/tracks/tabular/lesson-k3.md" });
+
+  // Клиенты: истинная вероятность отмены p распределена как смесь двух бета-распределений.
+  const K = 1000, P = [], W = [];
+  for (let i = 0; i < K; i++) { const p = (i + 0.5) / K; P.push(p); W.push(0.68 * UI.betaPdf(p, 2.2, 19) + 0.32 * UI.betaPdf(p, 4.2, 5)); }
+  const TOT = UI.sum(W);
+  for (let i = 0; i < K; i++) W[i] /= TOT;
+  const BASE = UI.sum(P.map((p, i) => p * W[i]));
+
+  const MODELS = {
+    good: { label: "откалиброванная", f: (p) => p },
+    balanced: { label: "выровненные классы", f: (p) => UI.logistic(UI.logit(p) + UI.logit(1 - BASE)) },
+    over: { label: "слишком уверенная", f: (p) => UI.logistic(2.2 * UI.logit(p) + 0.9) },
+  };
+  const state = { model: "good", cut: 0.5, cost: 150, fee: 3150, save: 0.2 };
+  let Q = P.slice();
+
+  // ROC AUC: порядок у всех моделей один, поэтому число общее
+  const AUC = (function () {
+    const pos = BASE, neg = 1 - BASE;
+    let below = 0, s = 0;
+    for (let i = 0; i < K; i++) { const n = W[i] * (1 - P[i]); s += W[i] * P[i] * (below + n / 2); below += n; }
+    return s / (pos * neg);
+  })();
+
+  const CUTS = UI.linspace(0.01, 0.95, 95);
+  function at(cut) {
+    let tp = 0, fp = 0;
+    for (let i = 0; i < K; i++) if (Q[i] >= cut - 1e-9) { tp += W[i] * P[i]; fp += W[i] * (1 - P[i]); }
+    const call = tp + fp;
+    return { call, recall: tp / BASE, prec: call > 1e-9 ? tp / call : NaN, acc: tp + (1 - BASE - fp), fpr: fp / (1 - BASE), money: 1000 * (tp * state.save * state.fee - call * state.cost) };
+  }
+
+  // ---------- элементы управления ----------
+  const ctl = UI.$("#controls"), eco = UI.$("#economy");
+  const pct0 = (v) => UI.pct(v, 0);
+  UI.slider(ctl, { label: "Порог: звоним, если вероятность не ниже", min: 0.01, max: 0.95, step: 0.01, value: state.cut, format: pct0, onInput: (v) => { state.cut = v; draw(); } });
+  UI.select(ctl, { label: "Модель", value: state.model, options: Object.keys(MODELS).map((k) => ({ value: k, label: MODELS[k].label })), onChange: (v) => { state.model = v; Q = P.map(MODELS[v].f); draw(); } });
+  UI.slider(eco, { label: "Цена звонка", min: 50, max: 600, step: 10, value: state.cost, format: UI.rub, onInput: (v) => { state.cost = v; draw(); } });
+  UI.slider(eco, { label: "Комиссия с брони", min: 500, max: 10000, step: 50, value: state.fee, format: UI.rub, onInput: (v) => { state.fee = v; draw(); } });
+  UI.slider(eco, { label: "Какую долю отмен удерживает звонок", min: 0.05, max: 0.6, step: 0.01, value: state.save, format: pct0, onInput: (v) => { state.save = v; draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "money", label: "Прибыль на 1 000 броней" },
+    { key: "best", label: "Наибольшая прибыль (порог)" },
+    { key: "star", label: "Порог окупаемости" },
+    { key: "call", label: "Звонков на 1 000 броней" },
+    { key: "recall", label: "Полнота" },
+    { key: "prec", label: "Точность" },
+    { key: "acc", label: "Доля верных ответов" },
+    { key: "auc", label: "ROC AUC" },
+  ]);
+
+  const hist = UI.chart(UI.$("#hist"), {
+    height: 290, title: "Кому модель что обещает",
+    x: { domain: [0, 1], label: "вероятность отмены по модели", format: pct0 },
+    y: { domain: [0, 100], label: "броней из 1 000" },
+  });
+  UI.legend(UI.$("#legend1"), [
+    { label: "не отменят", color: "var(--series-1)", kind: "area" },
+    { label: "отменят", color: "var(--series-2)", kind: "area" },
+    { label: "ваш порог: звоним всем справа", color: "var(--truth)", kind: "line" },
+  ]);
+  const money = UI.chart(UI.$("#money"), {
+    height: 300, title: "Прибыль при разных порогах", margin: { l: 74 },
+    x: { domain: [0, 0.95], label: "порог", format: pct0 },
+    y: { domain: [-50, 50], label: "прибыль на 1 000 броней, тыс. ₽" },
+  });
+  UI.legend(UI.$("#legend2"), [
+    { label: "прибыль", color: "var(--series-1)", kind: "line" },
+    { label: "ваш порог", color: "var(--truth)", kind: "line" },
+    { label: "порог окупаемости по формуле", color: "var(--truth)", kind: "dash" },
+    { label: "наибольшая прибыль", color: "var(--series-2)", kind: "dot" },
+  ]);
+
+  const BIN = 0.05, NB = 20;
+  function draw() {
+    const now = at(state.cut);
+    const curve = CUTS.map((c) => [c, at(c).money / 1000]);
+    const best = curve.reduce((a, b) => (b[1] > a[1] ? b : a));
+    const star = state.cost / (state.save * state.fee);
+    stats.set("money", UI.rub(now.money));
+    stats.set("best", UI.rub(best[1] * 1000) + " (" + pct0(best[0]) + ")");
+    stats.set("star", star <= 1 ? UI.pct(star, 1) : "не окупается");
+    stats.set("call", UI.num(1000 * now.call));
+    stats.set("recall", pct0(now.recall));
+    stats.set("prec", isFinite(now.prec) ? pct0(now.prec) : "—");
+    stats.set("acc", UI.pct(now.acc, 1));
+    stats.set("auc", UI.num(AUC, 2));
+
+    const yes = new Array(NB).fill(0), no = new Array(NB).fill(0);
+    for (let i = 0; i < K; i++) { const b = Math.min(NB - 1, Math.floor(Q[i] / BIN)); yes[b] += 1000 * W[i] * P[i]; no[b] += 1000 * W[i] * (1 - P[i]); }
+    const top = Math.max.apply(null, yes.map((v, i) => v + no[i]));
+    hist.setY([0, Math.ceil(top / 20) * 20]);
+    hist.clear();
+    for (let b = 0; b < NB; b++) {
+      const x0 = b * BIN + 0.002, x1 = (b + 1) * BIN - 0.002, cut = Math.max(x0, Math.min(x1, state.cut));
+      [[x0, cut, 0.35], [cut, x1, 0.95]].forEach(([a, z, op]) => {      // справа от порога — ярче: этим звоним
+        if (z - a < 1e-6) return;
+        if (yes[b] > 0) hist.rect(a, 0, z, yes[b], { color: "--series-2", opacity: op });
+        if (no[b] > 0) hist.rect(a, yes[b], z, yes[b] + no[b], { color: "--series-1", opacity: op });
+      });
+    }
+    hist.vline(state.cut, { color: "var(--truth)", dash: "", width: 2, label: "порог " + pct0(state.cut), anchor: state.cut > 0.8 ? "end" : "start" });
+    hist.hover((x) => {
+      const b = Math.max(0, Math.min(NB - 1, Math.floor(x / BIN)));
+      const t = yes[b] + no[b];
+      return { x: (b + 0.5) * BIN, html: "<b>обещано " + pct0(b * BIN) + "–" + pct0((b + 1) * BIN) + "</b><br>броней: " + UI.num(t, 1) + " из 1 000<br>отменят на деле: " + (t > 1e-6 ? pct0(yes[b] / t) : "—") };
+    });
+
+    const vals = curve.map((c) => c[1]);
+    const hi = Math.max(5, best[1] * 1.12), lo = Math.max(Math.min.apply(null, vals), -1.2 * hi - 20);
+    money.setY([lo, hi]);
+    money.clear();
+    money.hline(0, { color: "var(--axis)", dash: "", width: 1 });
+    money.line(curve.map((c) => [c[0], Math.max(lo, c[1])]), { color: "--series-1", width: 2.4 });
+    if (star <= 0.95) money.vline(star, { color: "var(--truth)" });
+    money.vline(state.cut, { color: "var(--truth)", dash: "", width: 2 });
+    money.points([[best[0], best[1]]], { color: "--series-2", r: 6 });
+    if (now.money / 1000 >= lo) money.points([[state.cut, now.money / 1000]], { color: "--series-1", r: 5 });
+    money.hover((x) => {
+      const c = Math.max(0.01, Math.min(0.95, x)), a = at(c);
+      return { x: c, html: "<b>порог " + pct0(c) + "</b><br>прибыль: " + UI.rub(a.money) + "<br>звонков: " + UI.num(1000 * a.call) + " из 1 000" };
+    });
+  }
+
+  draw();
+})();
+</script>
+</body>
+</html>

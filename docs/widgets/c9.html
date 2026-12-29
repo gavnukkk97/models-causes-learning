@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>П9. Кривые возврата и цензурирование — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>П9. Кривые возврата и цензурирование</h1>
+  <p class="lead">8 000 новых клиентов «Чемодана», ждём вторую бронь 26 недель. Часть клиентов пришла недавно, часть пропадает из логов. Меняйте, как устроено цензурирование, и смотрите, какой способ посчитать долю вернувшихся остаётся на истине.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div class="controls" id="checks"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="chart"></div>
+    <div id="legend"></div>
+  </div>
+
+  <div class="card">
+    <div id="riskchart"></div>
+    <p class="note">Сколько клиентов в риске на каждой неделе: не вернулись раньше и ещё видны в логах. Чем ниже столбик, тем шумнее оценка этой недели.</p>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Поставьте связь ухода с исходом на ноль и увеличьте уход из логов. Каплан — Майер остаётся на истине, а оба наивных способа уезжают — в разные стороны.<br>
+      2. Поднимите связь ухода с исходом. Каплан — Майер начинает завышать долю вернувшихся; включите IPCW и посмотрите, как веса возвращают кривую к истине.<br>
+      3. Сократите окно выгрузки до 20–26 недель. Что происходит с хвостом кривой и почему отвечать про 26-ю неделю становится нельзя?
+    </div>
+    <p class="note" style="margin-top:10px">Половина клиентов заходит часто и возвращается чаще, половина — редко и реже. «Связь ухода с исходом» перераспределяет уход из логов: при максимуме редкие гости пропадают почти вдвое чаще среднего, частые — почти никогда. Веса IPCW считаются по оценённой доле пропадающих в каждой из двух групп. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "П9", lesson: "course/tracks/causal/lesson-c9.md" });
+
+  const N = 8000, H = 26;
+  const WEEKS = UI.linspace(1, H, H);
+  const state = { window: 40, loss: 0.03, link: 0.6, naive: true, ipcw: false, seed: 11 };
+
+  // Базовый недельный риск вернуться: 4,5% в первую неделю, дальше спадает к 1,5% (как в практике)
+  const base = (t) => UI.logit(0.015) + (UI.logit(0.045) - UI.logit(0.015)) * Math.exp(-(t - 1) / 5);
+  const hz = (t, g) => UI.logistic(base(t) + (g ? 0.7 : -0.7)); // g = 1: заходит часто
+
+  let sim = null;
+  function generate() {
+    // Случайные числа фиксируем один раз: ползунки меняют правила, а не выборку
+    const rng = UI.rng(state.seed);
+    const g = new Array(N), uSeen = new Array(N), uEv = [], uLoss = [];
+    for (let i = 0; i < N; i++) {
+      g[i] = rng.uniform() < 0.5 ? 1 : 0;
+      uSeen[i] = rng.uniform();
+      const a = new Float64Array(H), b = new Float64Array(H);
+      for (let t = 0; t < H; t++) { a[t] = rng.uniform(); b[t] = rng.uniform(); }
+      uEv.push(a); uLoss.push(b);
+    }
+    sim = { g, uSeen, uEv, uLoss };
+  }
+
+  const ctl = UI.$("#controls");
+  UI.slider(ctl, { label: "Окно выгрузки: клиенты пришли за последние", min: 15, max: 80, step: 1, value: state.window, format: (v) => v + " нед.", onInput: (v) => { state.window = v; draw(); } });
+  UI.slider(ctl, { label: "Уход из логов за неделю, в среднем", min: 0, max: 0.06, step: 0.005, value: state.loss, format: (v) => UI.pct(v, 1), onInput: (v) => { state.loss = v; draw(); } });
+  UI.slider(ctl, { label: "Связь ухода с исходом", min: 0, max: 0.9, step: 0.05, value: state.link, format: (v) => UI.num(v, 2), onInput: (v) => { state.link = v; draw(); } });
+  const chk = UI.$("#checks");
+  UI.check(chk, { label: "показать наивные способы", checked: state.naive, onChange: (v) => { state.naive = v; draw(); } });
+  UI.check(chk, { label: "показать IPCW", checked: state.ipcw, onChange: (v) => { state.ipcw = v; draw(); } });
+  UI.button(chk, { label: "Новая выборка", onClick: () => { state.seed += 1; generate(); draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "truth", label: "Истина к 26-й неделе" },
+    { key: "km", label: "Каплан — Майер" },
+    { key: "ipcw", label: "IPCW" },
+    { key: "naive", label: "«не вернулись» / «выбросили»" },
+    { key: "cens", label: "Цензурированы до 26-й недели" },
+  ]);
+
+  const chart = UI.chart(UI.$("#chart"), {
+    height: 340, title: "Доля вернувшихся к неделе t",
+    x: { domain: [0, H], label: "неделя после первой брони" },
+    y: { domain: [0, 0.8], format: (v) => UI.pct(v, 0) },
+  });
+  UI.legend(UI.$("#legend"), [
+    { label: "истина", color: "var(--truth)", kind: "dash" },
+    { label: "Каплан — Майер", color: "var(--series-1)", kind: "line" },
+    { label: "IPCW", color: "var(--series-3)", kind: "line" },
+    { label: "цензурированные = не вернулись", color: "var(--series-2)", kind: "line" },
+    { label: "цензурированных выбросили", color: "var(--context)", kind: "line" },
+  ]);
+  const riskChart = UI.chart(UI.$("#riskchart"), {
+    height: 190, title: "Клиентов в риске",
+    x: { domain: [0, H + 0.5], label: "неделя" },
+    y: { domain: [0, N] },
+  });
+
+  function compute() {
+    const cBase = state.loss, k = state.link;
+    const cg = [Math.min(0.95, cBase * (1 + k)), cBase * (1 - k)]; // [редко, часто]
+    const time = new Int16Array(N), event = new Uint8Array(N), lost = new Uint8Array(N), lim = new Int16Array(N);
+    let nG1 = 0;
+    for (let i = 0; i < N; i++) {
+      const g = sim.g[i]; nG1 += g;
+      let T = H + 1, L = H + 1;
+      for (let t = 1; t <= H; t++) { if (sim.uEv[i][t - 1] < hz(t, g)) { T = t; break; } }
+      for (let t = 1; t <= H; t++) { if (sim.uLoss[i][t - 1] < cg[g]) { L = t; break; } }
+      const seen = 1 + Math.floor(sim.uSeen[i] * state.window);
+      lim[i] = Math.min(seen, H);
+      const end = Math.min(seen, L, H);
+      time[i] = Math.min(T, end);
+      event[i] = T <= end ? 1 : 0;
+      lost[i] = !event[i] && L === time[i] && L < lim[i] ? 1 : 0;
+    }
+    // Истина для этой выборки: доли групп × 1 − Π(1 − h)
+    const share1 = nG1 / N;
+    const truth = []; let s1 = 1, s0 = 1;
+    for (let t = 1; t <= H; t++) { s1 *= 1 - hz(t, 1); s0 *= 1 - hz(t, 0); truth.push(1 - (share1 * s1 + (1 - share1) * s0)); }
+
+    // Оценённая доля пропадающих за неделю в каждой группе (для IPCW)
+    const lossN = [0, 0], lossW = [0, 0];
+    for (let i = 0; i < N; i++) {
+      let weeks = Math.min(time[i], lim[i] - 1);
+      if (event[i] && time[i] <= lim[i] - 1) weeks -= 1;
+      lossW[sim.g[i]] += Math.max(0, weeks);
+      lossN[sim.g[i]] += lost[i];
+    }
+    const cHat = [lossW[0] ? lossN[0] / lossW[0] : 0, lossW[1] ? lossN[1] / lossW[1] : 0];
+
+    const km = [], ip = [], asLost = [], dropped = [], atRisk = [];
+    let S = 1, Sw = 1, kmAlive = true, ipAlive = true, cumEv = 0;
+    for (let t = 1; t <= H; t++) {
+      let risk = 0, d = 0, wr = 0, wd = 0, known = 0, retKnown = 0;
+      const wg = [Math.pow(1 - cHat[0], -(t - 1)), Math.pow(1 - cHat[1], -(t - 1))];
+      for (let i = 0; i < N; i++) {
+        if (event[i] && time[i] === t) cumEv++;
+        if (time[i] >= t) {
+          risk++; wr += wg[sim.g[i]];
+          if (event[i] && time[i] === t) { d++; wd += wg[sim.g[i]]; }
+        }
+        const returned = event[i] && time[i] <= t;
+        if (returned || time[i] >= t) { known++; if (returned) retKnown++; }
+      }
+      atRisk.push(risk);
+      if (risk > 0 && kmAlive) { S *= 1 - d / risk; km.push(1 - S); } else { kmAlive = false; km.push(NaN); }
+      if (wr > 0 && ipAlive) { Sw *= 1 - wd / wr; ip.push(1 - Sw); } else { ipAlive = false; ip.push(NaN); }
+      asLost.push(cumEv / N);
+      dropped.push(known ? retKnown / known : NaN);
+    }
+    let cens = 0;
+    for (let i = 0; i < N; i++) if (!event[i] && time[i] < H) cens++;
+    return { truth, km, ip, asLost, dropped, atRisk, cens: cens / N };
+  }
+
+  function draw() {
+    const r = compute();
+    const last = (arr) => arr[H - 1];
+    stats.set("truth", UI.pct(last(r.truth), 1));
+    stats.set("km", isFinite(last(r.km)) ? UI.pct(last(r.km), 1) : "нет данных");
+    stats.set("ipcw", isFinite(last(r.ip)) ? UI.pct(last(r.ip), 1) : "нет данных");
+    stats.set("naive", UI.pct(last(r.asLost), 1) + " / " + (isFinite(last(r.dropped)) ? UI.pct(last(r.dropped), 1) : "—"));
+    stats.set("cens", UI.pct(r.cens, 1));
+
+    const ymax = Math.min(1, Math.max(0.6, ...[r.truth, r.km, r.ip, r.asLost, r.dropped].flat().filter(isFinite)) * 1.1);
+    chart.setY([0, ymax]);
+    chart.clear();
+    const pts = (ys) => WEEKS.map((t, i) => [t, ys[i]]);
+    if (state.naive) {
+      chart.line(pts(r.dropped), { color: "--context", width: 2 });
+      chart.line(pts(r.asLost), { color: "--series-2", width: 2 });
+    }
+    chart.line(pts(r.km), { color: "--series-1", width: 2.5 });
+    if (state.ipcw) chart.line(pts(r.ip), { color: "--series-3", width: 2.5 });
+    chart.line(pts(r.truth), { color: "var(--truth)", width: 1.5, dash: "6 5", top: true });
+    chart.hover((x) => {
+      const i = Math.round(x) - 1;
+      if (i < 0 || i >= H) return null;
+      let html = "<b>неделя " + (i + 1) + "</b><br>истина: " + UI.pct(r.truth[i], 1) + "<br>Каплан — Майер: " + UI.pct(r.km[i], 1);
+      if (state.ipcw) html += "<br>IPCW: " + UI.pct(r.ip[i], 1);
+      if (state.naive) html += "<br>«не вернулись»: " + UI.pct(r.asLost[i], 1) + "<br>«выбросили»: " + UI.pct(r.dropped[i], 1);
+      html += "<br>в риске: " + UI.num(r.atRisk[i]);
+      return { x: i + 1, html };
+    });
+
+    riskChart.clear();
+    riskChart.bars(WEEKS.map((t, i) => [t, r.atRisk[i]]), { width: 0.8, color: "--context" });
+    riskChart.hover((x) => {
+      const i = Math.round(x) - 1;
+      if (i < 0 || i >= H) return null;
+      return { x: i + 1, html: "<b>неделя " + (i + 1) + "</b><br>в риске: " + UI.num(r.atRisk[i]) };
+    });
+  }
+
+  generate();
+  draw();
+})();
+</script>
+</body>
+</html>

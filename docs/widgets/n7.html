@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Н7. Граница решений на глазах — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>Н7. Граница решений на глазах</h1>
+  <p class="lead">Маленькая нейросеть учится прямо в браузере угадывать тип поездки — деловая, выходные или отпуск — по двум полям брони: за сколько дней до заезда она сделана и на сколько ночей. Фон карты — ответ сети в каждой точке: цвет — тип с наибольшей вероятностью, насыщенность — уверенность. Меняйте число слоёв и нейронов, инициализацию весов и оптимизатор и смотрите, как перестраивается граница.</p>
+
+  <div class="card">
+    <div class="controls" id="row1"></div>
+    <div class="controls" id="row2"></div>
+    <div class="controls" id="buttons"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="map"></div>
+    <div id="legend1"></div>
+    <p class="note">Точки — 600 бронирований, на которых учится сеть (раздвинуты по вертикали: число ночей целое). Пунктир — оптимальная граница по истинным вероятностям: лучше неё по этим двум полям угадать нельзя.</p>
+  </div>
+
+  <div class="card">
+    <div id="loss"></div>
+    <div id="legend2"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Поставьте 0 скрытых слоёв — это линейный классификатор — и обучите. Какую точность он набирает? Затем 1 скрытый слой из 4 нейронов: где граница начинает изгибаться?<br>
+      2. Выберите 3 скрытых слоя и спуск с моментумом, затем по очереди инициализации «He», «σ = 0,01» и «нули». Какие из сетей вообще сдвигаются с места?<br>
+      3. Сравните кривые потерь на обучении и на новых клиентах при 2 нейронах и при 32. Когда они начинают расходиться?
+    </div>
+    <p class="note" style="margin-top:10px">Механизм тот же, что в практике урока: деловые поездки бронируют за пару дней на 1–3 ночи, выходные — за две-три недели на 1–3 ночи, отпуск — либо за два-три месяца, либо «горящий» за несколько дней, но на неделю и дольше. Обучение — 600 бронирований, проверка — 2 000 новых. Данные синтетические, сгенерированы в браузере.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "Н7", lesson: "course/tracks/nn/lesson-n7.md" });
+
+  /* ---------- механизм данных (как в practice_n7.py) ---------- */
+  const PRIOR = [0.30, 0.30, 0.40], P_LAST = 0.45, NMAX = 21;
+  const COMP = [ // класс, вес в классе, медиана глубины, разброс логарифма, вид ночей
+    [0, 1.0, 3.0, 0.60, "biz"], [1, 1.0, 16.0, 0.45, "wkd"],
+    [2, 1 - P_LAST, 80.0, 0.35, "plan"], [2, P_LAST, 5.0, 0.60, "last"],
+  ];
+  const fact = [1]; for (let i = 1; i < 40; i++) fact.push(fact[i - 1] * i);
+  const pois = (k, lam) => (k < 0 ? 0 : Math.exp(-lam) * Math.pow(lam, k) / fact[k]);
+  function pmfFor(kind) {
+    const p = [];
+    for (let k = 1; k <= NMAX; k++) {
+      if (kind === "biz") p.push(pois(k - 1, 1.3));
+      else if (kind === "wkd") p.push(k === 1 ? 0.2 : k === 2 ? 0.5 : k === 3 ? 0.3 : 0);
+      else if (kind === "plan") p.push(pois(k - 2, 2.0));
+      else p.push(pois(k - 5, 3.0));
+    }
+    const s = UI.sum(p); return p.map((v) => v / s);
+  }
+  const PMF = {}; ["biz", "wkd", "plan", "last"].forEach((k) => { PMF[k] = pmfFor(k); });
+
+  function sample(n, seed) {
+    const r = UI.rng(seed), out = [];
+    for (let i = 0; i < n; i++) {
+      const u = r.uniform();
+      const y = u < PRIOR[0] ? 0 : u < PRIOR[0] + PRIOR[1] ? 1 : 2;
+      const c = y === 0 ? COMP[0] : y === 1 ? COMP[1] : (r.uniform() < P_LAST ? COMP[3] : COMP[2]);
+      const depth = Math.min(365, Math.max(0.5, Math.exp(r.normal(Math.log(c[2]), c[3]))));
+      let v = r.uniform(), k = 0, acc = PMF[c[4]][0];
+      while (v > acc && k < NMAX - 1) { k += 1; acc += PMF[c[4]][k]; }
+      out.push({ ld: Math.log(depth), nights: k + 1, y, jit: (r.uniform() - 0.5) * 0.6 });
+    }
+    return out;
+  }
+  const npdf = (x, m, s) => Math.exp(-0.5 * ((x - m) / s) ** 2) / (s * Math.sqrt(2 * Math.PI));
+  function posterior(ld, nights) {
+    const k = Math.min(NMAX, Math.max(1, Math.round(nights))) - 1;
+    const like = [0, 0, 0];
+    COMP.forEach(([cl, w, med, sd, kind]) => { like[cl] += w * npdf(ld, Math.log(med), sd) * PMF[kind][k]; });
+    const post = like.map((v, i) => v * PRIOR[i]);
+    const s = UI.sum(post) || 1; return post.map((v) => v / s);
+  }
+
+  const TRAIN = sample(600, 7), TEST = sample(2000, 8);
+  const mu = [UI.mean(TRAIN.map((d) => d.ld)), UI.mean(TRAIN.map((d) => d.nights))];
+  const sd = [UI.sd(TRAIN.map((d) => d.ld)), UI.sd(TRAIN.map((d) => d.nights))];
+  const feat = (ld, nights) => [(ld - mu[0]) / sd[0], (nights - mu[1]) / sd[1]];
+  const Xtr = TRAIN.map((d) => feat(d.ld, d.nights)), Ytr = TRAIN.map((d) => d.y);
+  const Xte = TEST.map((d) => feat(d.ld, d.nights)), Yte = TEST.map((d) => d.y);
+  const bayesAcc = UI.mean(TEST.map((d) => (argmax(posterior(d.ld, d.nights)) === d.y ? 1 : 0)));
+  const bayesCE = UI.mean(TEST.map((d) => -Math.log(posterior(d.ld, d.nights)[d.y] + 1e-12)));
+  function argmax(a) { let b = 0; for (let i = 1; i < a.length; i++) if (a[i] > a[b]) b = i; return b; }
+
+  /* ---------- сеть: блоки «плотный слой + ReLU» и выходной слой ---------- */
+  let net = null, opt = null, rngInit = null, seedInit = 1;
+  function buildNet() {
+    const L = Number(layersCtl.get()), H = Number(widthCtl.get()), init = initCtl.get();
+    const sizes = [2]; for (let i = 0; i < L; i++) sizes.push(H); sizes.push(3);
+    rngInit = UI.rng(100 + seedInit);
+    net = [];
+    for (let l = 0; l + 1 < sizes.length; l++) {
+      const nin = sizes[l], nout = sizes[l + 1];
+      const he = Math.sqrt(2 / nin);
+      const s = init === "zeros" ? 0 : init === "small" ? 0.01 : init === "big" ? 2 * he : he;
+      const W = new Float64Array(nin * nout);
+      for (let i = 0; i < W.length; i++) W[i] = s === 0 ? 0 : rngInit.normal(0, s);
+      net.push({ nin, nout, W, b: new Float64Array(nout), gW: new Float64Array(nin * nout), gb: new Float64Array(nout),
+                 m1W: new Float64Array(nin * nout), m2W: new Float64Array(nin * nout), m1b: new Float64Array(nout), m2b: new Float64Array(nout) });
+    }
+    opt = { t: 0 };
+    hist.length = 0; epoch = 0; blown = false;
+  }
+  const nParams = () => net.reduce((s, l) => s + l.W.length + l.b.length, 0);
+
+  // прямой проход для пакета: возвращает список активаций и входов слоёв
+  function forward(X) {
+    const B = X.length;
+    let A = new Float64Array(B * 2);
+    X.forEach((x, i) => { A[2 * i] = x[0]; A[2 * i + 1] = x[1]; });
+    const acts = [A], pre = [];
+    net.forEach((l, li) => {
+      const Z = new Float64Array(B * l.nout);
+      for (let i = 0; i < B; i++) {
+        for (let j = 0; j < l.nout; j++) {
+          let s = l.b[j];
+          for (let k = 0; k < l.nin; k++) s += A[i * l.nin + k] * l.W[k * l.nout + j];
+          Z[i * l.nout + j] = s;
+        }
+      }
+      pre.push(Z);
+      if (li < net.length - 1) { const R = new Float64Array(Z.length); for (let q = 0; q < Z.length; q++) R[q] = Z[q] > 0 ? Z[q] : 0; A = R; }
+      else A = Z;
+      acts.push(A);
+    });
+    return { acts, pre, logits: A };
+  }
+  function softmaxRow(z, o) {
+    const m = Math.max(z[o], z[o + 1], z[o + 2]);
+    const e0 = Math.exp(z[o] - m), e1 = Math.exp(z[o + 1] - m), e2 = Math.exp(z[o + 2] - m), s = e0 + e1 + e2;
+    return [e0 / s, e1 / s, e2 / s];
+  }
+  function evaluate(X, Y) {
+    const { logits } = forward(X);
+    let ce = 0, ok = 0;
+    for (let i = 0; i < X.length; i++) {
+      const p = softmaxRow(logits, 3 * i);
+      ce -= Math.log(p[Y[i]] + 1e-12);
+      if (argmax(p) === Y[i]) ok += 1;
+    }
+    return { ce: ce / X.length, acc: ok / X.length };
+  }
+  function trainStep(idx) {
+    const X = idx.map((i) => Xtr[i]), Y = idx.map((i) => Ytr[i]), B = X.length;
+    const { acts, pre, logits } = forward(X);
+    let G = new Float64Array(B * 3);
+    for (let i = 0; i < B; i++) {
+      const p = softmaxRow(logits, 3 * i);
+      for (let k = 0; k < 3; k++) G[3 * i + k] = (p[k] - (k === Y[i] ? 1 : 0)) / B;   // p − one-hot
+    }
+    for (let li = net.length - 1; li >= 0; li--) {
+      const l = net[li], A = acts[li];
+      l.gW.fill(0); l.gb.fill(0);
+      for (let i = 0; i < B; i++) for (let j = 0; j < l.nout; j++) {
+        const g = G[i * l.nout + j];
+        if (g === 0) continue;
+        l.gb[j] += g;
+        for (let k = 0; k < l.nin; k++) l.gW[k * l.nout + j] += A[i * l.nin + k] * g;
+      }
+      if (li > 0) {
+        const Gp = new Float64Array(B * l.nin), Zp = pre[li - 1];
+        for (let i = 0; i < B; i++) for (let k = 0; k < l.nin; k++) {
+          if (Zp[i * l.nin + k] <= 0) continue;            // ReLU пропускает градиент только там, где вход > 0
+          let s = 0;
+          for (let j = 0; j < l.nout; j++) s += G[i * l.nout + j] * l.W[k * l.nout + j];
+          Gp[i * l.nin + k] = s;
+        }
+        G = Gp;
+      }
+    }
+    const lr = Math.pow(10, Number(lrCtl.get()));
+    opt.t += 1;
+    const adam = optCtl.get() === "adam", b1 = 0.9, b2 = 0.999;
+    const c1 = 1 - Math.pow(b1, opt.t), c2 = 1 - Math.pow(b2, opt.t);
+    net.forEach((l) => {
+      [[l.W, l.gW, l.m1W, l.m2W], [l.b, l.gb, l.m1b, l.m2b]].forEach(([P, Gr, M1, M2]) => {
+        for (let q = 0; q < P.length; q++) {
+          if (adam) {
+            M1[q] = b1 * M1[q] + (1 - b1) * Gr[q];
+            M2[q] = b2 * M2[q] + (1 - b2) * Gr[q] * Gr[q];
+            P[q] -= (lr * (M1[q] / c1)) / (Math.sqrt(M2[q] / c2) + 1e-8);
+          } else {                                          // спуск с моментумом: v ← 0,9·v − шаг·g
+            M1[q] = 0.9 * M1[q] - lr * Gr[q];
+            P[q] += M1[q];
+          }
+        }
+      });
+    });
+  }
+  let epoch = 0, blown = false;
+  const hist = [];
+  const rngShuffle = UI.rng(555);
+  function runEpoch() {
+    const idx = Xtr.map((_, i) => i);
+    for (let i = idx.length - 1; i > 0; i--) { const j = Math.floor(rngShuffle.uniform() * (i + 1)); [idx[i], idx[j]] = [idx[j], idx[i]]; }
+    for (let s = 0; s < idx.length; s += 32) trainStep(idx.slice(s, s + 32));
+    epoch += 1;
+    const tr = evaluate(Xtr, Ytr), te = evaluate(Xte, Yte);
+    if (!isFinite(tr.ce) || !isFinite(te.ce)) blown = true;
+    hist.push({ epoch, tr, te });
+  }
+
+  /* ---------- элементы управления ---------- */
+  const row1 = UI.$("#row1"), row2 = UI.$("#row2");
+  const reset = () => { stop(); buildNet(); syncCtl(); drawAll(); };
+  const layersCtl = UI.slider(row1, { label: "Скрытых слоёв (блоков)", min: 0, max: 3, step: 1, value: 2, onInput: reset });
+  const widthCtl = UI.slider(row1, { label: "Нейронов в слое", min: 2, max: 32, step: 1, value: 16, onInput: reset });
+  const initCtl = UI.select(row1, { label: "Инициализация весов", value: "he", onChange: reset,
+    options: [{ value: "he", label: "He: σ = √(2/n)" }, { value: "small", label: "σ = 0,01" }, { value: "zeros", label: "нули" }, { value: "big", label: "σ = 2·√(2/n)" }] });
+  const optCtl = UI.select(row2, { label: "Оптимизатор", value: "adam",
+    options: [{ value: "adam", label: "Adam" }, { value: "sgd", label: "спуск с моментумом 0,9" }],
+    onChange: (v) => { lrCtl.set(v === "adam" ? -2 : Math.log10(0.05)); reset(); } });
+  const lrCtl = UI.slider(row2, { label: "Шаг обучения", min: -3, max: -0.5, step: 0.05, value: -2, format: (v) => UI.num(Math.pow(10, v), Math.pow(10, v) < 0.01 ? 4 : 3) });
+  UI.check(row2, { label: "показать оптимальную границу", checked: true, onChange: (v) => { bayesPath.setAttribute("visibility", v ? "visible" : "hidden"); } });
+
+  const btns = UI.$("#buttons");
+  const runBtn = UI.button(btns, { label: "▶ Обучать", primary: true, onClick: () => (running ? stop() : start()) });
+  UI.button(btns, { label: "Одна эпоха", onClick: () => { stop(); if (!blown) runEpoch(); drawAll(); } });
+  UI.button(btns, { label: "Новый случайный старт", onClick: () => { seedInit += 1; reset(); } });
+
+  function syncCtl() {
+    const lin = Number(layersCtl.get()) === 0;
+    widthCtl.input.disabled = lin; widthCtl.el.style.opacity = lin ? 0.4 : 1;
+  }
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "ep", label: "Эпох обучения" },
+    { key: "tr", label: "Точность на обучении" },
+    { key: "te", label: "Точность на новых клиентах" },
+    { key: "by", label: "Потолок точности" },
+    { key: "np", label: "Параметров сети" },
+  ]);
+
+  /* ---------- карта: фон — ответ сети, точки — обучающие брони ---------- */
+  const LD0 = Math.log(0.5), LD1 = Math.log(400), N0 = 0.5, N1 = 16;
+  const mapChart = UI.chart(UI.$("#map"), {
+    height: 440, title: "Тип поездки, который выбирает сеть",
+    x: { domain: [LD0, LD1], label: "глубина бронирования, дней (логарифмическая шкала)", ticks: [1, 3, 10, 30, 100, 300].map(Math.log), format: (v) => UI.num(Math.exp(v)) },
+    y: { domain: [N0, N1], label: "ночей" },
+  });
+  UI.legend(UI.$("#legend1"), [
+    { label: "деловая", color: "var(--series-1)", kind: "dot" },
+    { label: "выходные", color: "var(--series-2)", kind: "dot" },
+    { label: "отпуск", color: "var(--series-3)", kind: "dot" },
+    { label: "оптимальная граница", color: "var(--truth)", kind: "dash" },
+  ]);
+  const m = mapChart.m, PW = mapChart.W - m.l - m.r, PH = mapChart.H - m.t - m.b;
+  const img = mapChart.raw("image", { x: m.l, y: m.t, width: PW, height: PH, preserveAspectRatio: "none" });
+  const GX = 120, GY = 84;
+  const gridPts = [];
+  for (let r = 0; r < GY; r++) for (let c = 0; c < GX; c++) {
+    const ld = LD0 + ((c + 0.5) / GX) * (LD1 - LD0), ni = N1 - ((r + 0.5) / GY) * (N1 - N0);
+    gridPts.push({ ld, ni, x: feat(ld, ni) });
+  }
+  // оптимальная граница: отрезки между соседними ячейками с разным оптимальным ответом
+  const bayesLab = gridPts.map((g) => argmax(posterior(g.ld, g.ni)));
+  let dPath = "";
+  const cw = PW / GX, chh = PH / GY;
+  for (let r = 0; r < GY; r++) for (let c = 0; c < GX; c++) {
+    const i = r * GX + c;
+    if (c + 1 < GX && bayesLab[i] !== bayesLab[i + 1]) { const x = m.l + (c + 1) * cw; dPath += `M${x.toFixed(1)},${(m.t + r * chh).toFixed(1)}V${(m.t + (r + 1) * chh).toFixed(1)}`; }
+    if (r + 1 < GY && bayesLab[i] !== bayesLab[i + GX]) { const y = m.t + (r + 1) * chh; dPath += `M${(m.l + c * cw).toFixed(1)},${y.toFixed(1)}H${(m.l + (c + 1) * cw).toFixed(1)}`; }
+  }
+  const bayesPath = mapChart.raw("path", { d: dPath, fill: "none", stroke: "var(--truth)", "stroke-width": 1.4, "stroke-dasharray": "5 4" });
+  ["--series-1", "--series-2", "--series-3"].forEach((cv, k) => {
+    mapChart.points(TRAIN.filter((d) => d.y === k).map((d) => [d.ld, d.nights + d.jit]), { color: cv, r: 2.4, ring: 0.6, opacity: 0.85, top: true });
+  });
+  mapChart.hover((xv) => null);
+
+  const canvas = document.createElement("canvas");
+  canvas.width = GX; canvas.height = GY;
+  const ctx = canvas.getContext("2d");
+  function cssColor(name) {
+    const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim() || "#888888";
+    const h = v.replace("#", "");
+    return h.length === 6 ? [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)] : [136, 136, 136];
+  }
+  function drawMap() {
+    const cols = ["--series-1", "--series-2", "--series-3"].map(cssColor);
+    const { logits } = forward(gridPts.map((g) => g.x));
+    const im = ctx.createImageData(GX, GY);
+    for (let i = 0; i < gridPts.length; i++) {
+      const p = softmaxRow(logits, 3 * i);
+      const k = isFinite(p[0]) ? argmax(p) : 0, conf = isFinite(p[0]) ? (p[k] - 1 / 3) / (2 / 3) : 0;
+      im.data[4 * i] = cols[k][0]; im.data[4 * i + 1] = cols[k][1]; im.data[4 * i + 2] = cols[k][2];
+      im.data[4 * i + 3] = Math.round(255 * (0.06 + 0.26 * conf));
+    }
+    ctx.putImageData(im, 0, 0);
+    img.setAttribute("href", canvas.toDataURL());
+  }
+
+  /* ---------- кривые потерь ---------- */
+  const lossChart = UI.chart(UI.$("#loss"), {
+    height: 280, title: "Кросс-энтропия по эпохам (логарифмическая шкала)",
+    x: { domain: [0, 50], label: "эпоха" },
+    y: { domain: [Math.log10(0.04), Math.log10(1.6)], label: "кросс-энтропия", ticks: [0.05, 0.1, 0.2, 0.5, 1].map(Math.log10), format: (v) => UI.num(Math.pow(10, v), 2) },
+  });
+  UI.legend(UI.$("#legend2"), [
+    { label: "на обучении (600 броней)", color: "var(--series-1)", kind: "line" },
+    { label: "на новых клиентах (2 000)", color: "var(--series-2)", kind: "line" },
+    { label: "потолок: истинные вероятности", color: "var(--truth)", kind: "dash" },
+  ]);
+  function drawLoss() {
+    const maxE = Math.max(50, Math.ceil(epoch / 50) * 50);
+    lossChart.setX([0, maxE]);
+    lossChart.clear();
+    const lg = (v) => Math.log10(v);
+    lossChart.hline(lg(bayesCE), { color: "var(--truth)", dash: "5 4", width: 1.2, label: "потолок " + UI.num(bayesCE, 3) });
+    lossChart.hline(lg(1.0889), { color: "var(--axis)", dash: "2 4", width: 1, label: "знаем только доли классов" });
+    const clip = (v) => (isFinite(v) ? lg(Math.min(1.55, Math.max(0.041, v))) : NaN);
+    lossChart.line(hist.map((h) => [h.epoch, clip(h.tr.ce)]), { color: "--series-1", width: 2.2 });
+    lossChart.line(hist.map((h) => [h.epoch, clip(h.te.ce)]), { color: "--series-2", width: 2.2 });
+    if (blown) lossChart.text(maxE * 0.5, lg(0.3), "потери улетели в бесконечность — уменьшите шаг или смените инициализацию", { anchor: "middle", weight: 600 });
+    lossChart.hover((xv) => {
+      const h = hist[Math.max(0, Math.min(hist.length - 1, Math.round(xv) - 1))];
+      if (!h) return null;
+      return { x: h.epoch, html: "<b>эпоха " + h.epoch + "</b><br>обучение: " + UI.num(h.tr.ce, 3) + " · точность " + UI.num(100 * h.tr.acc, 1) + "%<br>новые клиенты: " + UI.num(h.te.ce, 3) + " · точность " + UI.num(100 * h.te.acc, 1) + "%" };
+    });
+  }
+
+  function drawAll() {
+    drawMap(); drawLoss();
+    const h = hist[hist.length - 1] || { tr: evaluate(Xtr, Ytr), te: evaluate(Xte, Yte) };
+    stats.set("ep", UI.num(epoch));
+    stats.set("tr", isFinite(h.tr.ce) ? UI.num(100 * h.tr.acc, 1) + "%" : "—");
+    stats.set("te", isFinite(h.te.ce) ? UI.num(100 * h.te.acc, 1) + "%" : "—");
+    stats.set("by", UI.num(100 * bayesAcc, 1) + "%");
+    stats.set("np", UI.num(nParams()));
+  }
+
+  let running = false, raf = null, frame = 0;
+  function start() {
+    if (blown) return;
+    running = true; runBtn.textContent = "⏸ Пауза";
+    const tick = () => {
+      if (!running) return;
+      runEpoch(); frame += 1;
+      if (blown || epoch >= 400) { stop(); drawAll(); return; }
+      drawLoss();
+      if (frame % 2 === 0) drawAll();
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+  }
+  function stop() { running = false; cancelAnimationFrame(raf); runBtn.textContent = "▶ Обучать"; }
+
+  buildNet(); syncCtl(); drawAll();
+})();
+</script>
+</body>
+</html>

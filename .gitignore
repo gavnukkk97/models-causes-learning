@@ -1,0 +1,18 @@
+# Python и Jupyter
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+venv/
+
+# Данные итогового проекта генерируются скриптами course/capstone/make_*.py
+course/capstone/data/
+
+# Служебные файлы сборки курса — не часть курса
+_сборка/
+
+# Настройки редакторов и локальных инструментов
+.claude/
+.vscode/
+.idea/
+.DS_Store

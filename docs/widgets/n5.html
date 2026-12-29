@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Н5. Гонка оптимизаторов — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>Н5. Гонка оптимизаторов</h1>
+  <p class="lead">Четыре оптимизатора спускаются по рельефу функции потерь из одной точки: обычный спуск, моментум, RMSProp и Adam. Меняйте рельеф, шаги обучения и β, кликните по карте, чтобы выбрать старт, и смотрите, кто первым доберётся до минимума и останется там.</p>
+
+  <div class="card">
+    <div class="controls" id="row1"></div>
+    <div class="controls" id="row2"></div>
+    <div class="controls" id="row3"></div>
+    <div class="controls" id="buttons"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="map"></div>
+    <div id="legend"></div>
+    <p class="note">Клик по карте — новая точка старта. Линии уровня — потери; чёрная точка — минимум. Финиш: потери выше минимума меньше 0,001 и дальше не поднимаются.</p>
+  </div>
+
+  <div class="card">
+    <div id="loss"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. На рельефе «вытянутая долина» поднимайте корреляцию признаков от 0 до 0,99. Как меняется число шагов до финиша у спуска и у моментума?<br>
+      2. Поднимите шаг спуска и моментума до границы устойчивости и чуть выше. Где начинается зигзаг и где они улетают? Поставьте такой же большой шаг Adam — что с ним?<br>
+      3. Выберите рельеф «седло» и кликните на старт рядом с хребтом. Кто первым скатывается с плато и почему?
+    </div>
+    <p class="note" style="margin-top:10px">«Вытянутая долина» — потери модели цены билета из урока: два стандартизованных признака (глубина бронирования и заполненность рейса), кривизна задаётся их корреляцией. Два других рельефа — учебные функции. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "Н5", lesson: "course/tracks/nn/lesson-n5.md" });
+
+  const STEPS = 500, TOL = 1e-3;
+  const OPTS = [
+    { key: "gd", label: "спуск", color: "--context" },
+    { key: "mom", label: "моментум", color: "--series-1" },
+    { key: "rms", label: "RMSProp", color: "--series-2" },
+    { key: "adam", label: "Adam", color: "--series-3" },
+  ];
+
+  /* Рельефы: f — потери выше минимума, g — градиент. Отношение размахов x : y = 6 : 5 (равный масштаб осей). */
+  const RELIEFS = {
+    valley: {
+      label: "вытянутая долина (модель цены)", x: [-3.6, 2.4], y: [-1.1, 3.9], start: [-3, 0.5], min: [-0.388, 1.403],
+      lr: { gd: 0.45, mom: 0.2, rms: 0.02, adam: 1.5 },
+      f(w) { const r = -state.corr, a = w[0] - this.min[0], b = w[1] - this.min[1]; return a * a + 2 * r * a * b + b * b; },
+      g(w) { const r = -state.corr, a = w[0] - this.min[0], b = w[1] - this.min[1]; return [2 * (a + r * b), 2 * (r * a + b)]; },
+    },
+    banana: {
+      label: "изогнутая долина", x: [-2.2, 2.2], y: [-1.0, 2.6667], start: [-1.8, 0.6], min: [1, 1],
+      lr: { gd: 0.2, mom: 0.05, rms: 0.01, adam: 0.1 },
+      f(w) { const u = w[1] - w[0] * w[0]; return 0.1 * (w[0] - 1) ** 2 + 0.4 * u * u; },
+      g(w) { const u = w[1] - w[0] * w[0]; return [0.2 * (w[0] - 1) - 1.6 * w[0] * u, 0.8 * u]; },
+    },
+    saddle: {
+      label: "седло и плато", x: [-2.4, 2.4], y: [-2, 2], start: [-2, 0.001], min: [0, 1],
+      lr: { gd: 0.45, mom: 0.2, rms: 0.05, adam: 0.2 },
+      f(w) { const u = w[1] * w[1] - 1; return w[0] * w[0] + 0.05 * u * u; },
+      g(w) { return [2 * w[0], 0.2 * w[1] * (w[1] * w[1] - 1)]; },
+    },
+  };
+
+  const state = {
+    relief: "valley", corr: 0.988, k: STEPS,
+    lr: Object.assign({}, RELIEFS.valley.lr), b1: 0.9, b2r: 0.9, b2a: 0.999,
+    start: RELIEFS.valley.start.slice(), runs: {}, playing: false,
+  };
+  const R = () => RELIEFS[state.relief];
+
+  /* ---------- оптимизаторы: обновление = f(градиент, состояние) ---------- */
+  function run(key, lr, start) {
+    const rel = R();
+    let th = start.slice();
+    const v = [0, 0], m = [0, 0], s = [0, 0];
+    const path = [th.slice()], ex = [rel.f(th)];
+    let diverged = false;
+    for (let t = 1; t <= STEPS; t++) {
+      const gr = rel.g(th);
+      for (let i = 0; i < 2; i++) {
+        if (key === "gd") th[i] -= lr * gr[i];
+        else if (key === "mom") { v[i] = state.b1 * v[i] - lr * gr[i]; th[i] += v[i]; }
+        else if (key === "rms") { s[i] = state.b2r * s[i] + (1 - state.b2r) * gr[i] * gr[i]; th[i] -= lr * gr[i] / (Math.sqrt(s[i]) + 1e-8); }
+        else {
+          m[i] = state.b1 * m[i] + (1 - state.b1) * gr[i];
+          s[i] = state.b2a * s[i] + (1 - state.b2a) * gr[i] * gr[i];
+          const mh = m[i] / (1 - Math.pow(state.b1, t)), sh = s[i] / (1 - Math.pow(state.b2a, t));
+          th[i] -= lr * mh / (Math.sqrt(sh) + 1e-8);
+        }
+      }
+      if (!isFinite(th[0]) || !isFinite(th[1]) || Math.abs(th[0]) > 1e3 || Math.abs(th[1]) > 1e3) { diverged = true; break; }
+      path.push(th.slice()); ex.push(rel.f(th));
+    }
+    let finish = null;
+    if (!diverged && ex[ex.length - 1] < TOL) {
+      let last = -1;
+      for (let i = 0; i < ex.length; i++) if (!(ex[i] < TOL)) last = i;
+      finish = last + 1;
+    }
+    return { path, ex, diverged, finish };
+  }
+  function runAll() { OPTS.forEach((o) => { state.runs[o.key] = run(o.key, state.lr[o.key], state.start); }); }
+
+  /* Лучший шаг для каждого: перебор по положениям ползунка */
+  function tuneAll() {
+    OPTS.forEach((o) => {
+      let best = null;
+      for (let e = -3; e <= 0.5 + 1e-9; e += 0.05) {
+        const lr = Math.pow(10, e), r = run(o.key, lr, state.start);
+        const score = r.finish !== null ? r.finish : (r.diverged ? Infinity : STEPS + 1 + r.ex[r.ex.length - 1]);
+        if (!best || score < best.score) best = { lr, score };
+      }
+      state.lr[o.key] = best.lr;
+      lrSliders[o.key].set(Math.log10(best.lr));
+    });
+  }
+
+  /* ---------- элементы управления ---------- */
+  const fmtLr = (e) => { const v = Math.pow(10, e); return UI.num(v, v < 0.01 ? 4 : v < 0.1 ? 3 : 2); };
+  const row1 = UI.$("#row1"), row2 = UI.$("#row2"), row3 = UI.$("#row3");
+  UI.select(row1, {
+    label: "Рельеф", value: state.relief,
+    options: Object.keys(RELIEFS).map((k) => ({ value: k, label: RELIEFS[k].label })),
+    onChange: (v) => {
+      state.relief = v; state.start = R().start.slice();
+      Object.assign(state.lr, R().lr);
+      OPTS.forEach((o) => lrSliders[o.key].set(Math.log10(state.lr[o.key])));
+      corrCtl.el.style.opacity = v === "valley" ? 1 : 0.4;
+      corrCtl.input.disabled = v !== "valley";
+      recompute(true);
+    },
+  });
+  const corrCtl = UI.slider(row1, { label: "Корреляция признаков (долина)", min: 0, max: 0.995, step: 0.001, value: state.corr, format: (v) => (v > 0 ? "−" : "") + UI.num(v, 3), onInput: (v) => { state.corr = v; recompute(false); } });
+  const stepCtl = UI.slider(row1, { label: "Показать шагов", min: 0, max: STEPS, step: 1, value: state.k, onInput: (v) => { state.k = v; draw(); } });
+
+  const lrSliders = {};
+  const lrLabels = { gd: "Шаг спуска", mom: "Шаг моментума", rms: "Шаг RMSProp", adam: "Шаг Adam" };
+  OPTS.forEach((o) => {
+    lrSliders[o.key] = UI.slider(row2, { label: lrLabels[o.key], min: -3, max: 0.5, step: 0.025, value: Math.log10(state.lr[o.key]), format: fmtLr, onInput: (v) => { state.lr[o.key] = Math.pow(10, v); recompute(false); } });
+  });
+  UI.slider(row3, { label: "β моментума и β₁ Adam", min: 0, max: 0.99, step: 0.01, value: state.b1, format: (v) => UI.num(v, 2), onInput: (v) => { state.b1 = v; recompute(false); } });
+  UI.slider(row3, { label: "β₂ RMSProp", min: 0.5, max: 0.999, step: 0.001, value: state.b2r, format: (v) => UI.num(v, 3), onInput: (v) => { state.b2r = v; recompute(false); } });
+  UI.slider(row3, { label: "β₂ Adam", min: 0.5, max: 0.999, step: 0.001, value: state.b2a, format: (v) => UI.num(v, 3), onInput: (v) => { state.b2a = v; recompute(false); } });
+
+  const btns = UI.$("#buttons");
+  const playBtn = UI.button(btns, { label: "▶ Гонка", primary: true, onClick: () => togglePlay() });
+  UI.button(btns, { label: "Подобрать лучшие шаги", onClick: () => { tuneAll(); recompute(false); } });
+  UI.button(btns, { label: "Старт по умолчанию", onClick: () => { state.start = R().start.slice(); recompute(true); } });
+
+  const stats = UI.stats(UI.$("#stats"), OPTS.map((o) => ({ key: o.key, label: o.label + ": шагов до финиша" })));
+
+  /* ---------- графики ---------- */
+  const W = 700, M = { t: 30, r: 20, b: 46, l: 50 }, H = 525 + M.t + M.b;
+  const map = UI.chart(UI.$("#map"), {
+    width: W, height: H, margin: M, title: "Рельеф потерь и траектории",
+    x: { domain: R().x.slice(), label: "параметр 1 (в долине — вес глубины бронирования)" },
+    y: { domain: R().y.slice(), label: "параметр 2" },
+  });
+  UI.legend(UI.$("#legend"), OPTS.map((o) => ({ label: o.label, color: "var(" + o.color + ")", kind: "line" }))
+    .concat([{ label: "минимум", color: "var(--truth)", kind: "dot" }]));
+  // Обрезка линий по области графика: траектория, которая улетела, не залезает на поля
+  const NS = "http://www.w3.org/2000/svg";
+  const defs = document.createElementNS(NS, "defs");
+  const clip = document.createElementNS(NS, "clipPath");
+  clip.setAttribute("id", "n5clip");
+  const clipRect = document.createElementNS(NS, "rect");
+  clipRect.setAttribute("x", M.l); clipRect.setAttribute("y", M.t);
+  clipRect.setAttribute("width", W - M.l - M.r); clipRect.setAttribute("height", H - M.t - M.b);
+  clip.appendChild(clipRect); defs.appendChild(clip); map.root.insertBefore(defs, map.root.firstChild);
+
+  map.root.addEventListener("click", (ev) => {
+    const r = map.root.getBoundingClientRect();
+    const px = ((ev.clientX - r.left) / r.width) * W, py = ((ev.clientY - r.top) / r.height) * H;
+    if (px < M.l || px > W - M.r || py < M.t || py > H - M.b) return;
+    const x = map.ix(px);
+    const y = map.y.domain[0] + ((H - M.b - py) / (H - M.t - M.b)) * (map.y.domain[1] - map.y.domain[0]);
+    state.start = [x, y];
+    recompute(true);
+  });
+  map.root.style.cursor = "crosshair";
+
+  const SUP = { "-": "⁻", "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴", "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹" };
+  const pow10 = (v) => "10" + String(Math.round(v)).split("").map((c) => SUP[c]).join("");
+  const lossChart = UI.chart(UI.$("#loss"), {
+    width: W, height: 270, margin: { l: 56, r: 20, t: 30, b: 46 }, title: "Потери выше минимума по шагам (логарифмическая шкала)",
+    x: { domain: [0, STEPS], label: "шаг" },
+    y: { domain: [-10, 2], ticks: [-10, -8, -6, -4, -2, 0, 2], format: pow10 },
+  });
+
+  /* Линии уровня: марширующие квадраты на сетке */
+  let contourCache = null;
+  function contours() {
+    const key = state.relief + (state.relief === "valley" ? state.corr : "");
+    if (contourCache && contourCache.key === key) return contourCache.paths;
+    const rel = R(), nx = 96, ny = 80;
+    const xs = UI.linspace(rel.x[0], rel.x[1], nx), ys = UI.linspace(rel.y[0], rel.y[1], ny);
+    const F = ys.map((y) => xs.map((x) => rel.f([x, y])));
+    let fmax = 0; F.forEach((row) => row.forEach((v) => { if (v > fmax) fmax = v; }));
+    const levels = [];
+    for (let i = 0; i < 13; i++) levels.push(0.004 * Math.pow(fmax / 0.004, i / 12) * 0.9);
+    const paths = levels.map((lev) => {
+      let d = "";
+      for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
+        const v = [F[j][i], F[j][i + 1], F[j + 1][i + 1], F[j + 1][i]];
+        const p = [[xs[i], ys[j]], [xs[i + 1], ys[j]], [xs[i + 1], ys[j + 1]], [xs[i], ys[j + 1]]];
+        const pts = [];
+        for (let e = 0; e < 4; e++) {
+          const a = e, b = (e + 1) % 4;
+          if ((v[a] > lev) !== (v[b] > lev)) {
+            const t = (lev - v[a]) / (v[b] - v[a]);
+            pts.push([p[a][0] + t * (p[b][0] - p[a][0]), p[a][1] + t * (p[b][1] - p[a][1])]);
+          }
+        }
+        for (let q = 0; q + 1 < pts.length; q += 2) {
+          d += "M" + map.sx(pts[q][0]).toFixed(1) + "," + map.sy(pts[q][1]).toFixed(1) +
+               "L" + map.sx(pts[q + 1][0]).toFixed(1) + "," + map.sy(pts[q + 1][1]).toFixed(1);
+        }
+      }
+      return d;
+    });
+    contourCache = { key, paths };
+    return paths;
+  }
+
+  function sci(v) { const e = Math.floor(Math.log10(v)); return UI.num(v / Math.pow(10, e), 1) + "·" + pow10(e); }
+  function plural(n, f) { const a = n % 100, b = n % 10; if (a >= 11 && a <= 14) return f[2]; if (b === 1) return f[0]; if (b >= 2 && b <= 4) return f[1]; return f[2]; }
+
+  function recompute(resetView) {
+    if (resetView) { map.setX(R().x.slice()); map.setY(R().y.slice()); contourCache = null; }
+    runAll();
+    draw();
+  }
+
+  function draw() {
+    const rel = R(), k = state.k;
+    map.clear();
+    contours().forEach((d) => map.raw("path", { d, fill: "none", stroke: "var(--context)", "stroke-width": 0.9, opacity: 0.75 }));
+    OPTS.forEach((o) => {
+      const r = state.runs[o.key];
+      const upto = Math.min(k, r.path.length - 1);
+      const el = map.line(r.path.slice(0, upto + 1), { color: o.color, width: o.key === "gd" ? 1.6 : 2 });
+      el.setAttribute("clip-path", "url(#n5clip)");
+      const cur = r.path[upto];
+      if (cur[0] >= map.x.domain[0] && cur[0] <= map.x.domain[1] && cur[1] >= map.y.domain[0] && cur[1] <= map.y.domain[1]) {
+        map.points([cur], { color: o.color, r: 4.5, top: true });
+      }
+    });
+    map.points([rel.min], { color: "var(--truth)", r: 6, top: true });
+    if (state.relief === "saddle") map.points([[0, -1]], { color: "var(--truth)", r: 6, top: true });
+    map.points([state.start], { color: "var(--text-secondary)", r: 4, top: true });
+    map.text(state.start[0], state.start[1], "старт", { dx: 8, dy: -8, cls: "dlabel secondary" });
+
+    lossChart.clear();
+    lossChart.hline(Math.log10(TOL), { color: "var(--text-secondary)", label: "финиш" });
+    OPTS.forEach((o) => {
+      const r = state.runs[o.key];
+      const pts = [];
+      for (let i = 0; i <= Math.min(k, r.ex.length - 1); i++) {
+        const lv = Math.log10(Math.max(r.ex[i], 1e-12));
+        pts.push([i, Math.max(-10, Math.min(2, lv))]);
+        if (lv < -10) break;                               // ниже оси — дальше не рисуем
+      }
+      lossChart.line(pts, { color: o.color, width: o.key === "gd" ? 1.6 : 1.8 });
+    });
+    lossChart.vline(k, { color: "var(--axis)", dash: "2 3" });
+    lossChart.hover((x) => {
+      const i = Math.round(x);
+      if (i < 0 || i > STEPS) return null;
+      const lines = OPTS.map((o) => {
+        const r = state.runs[o.key];
+        const v = i < r.ex.length ? r.ex[i] : null;
+        return o.label + ": " + (v === null ? "улетел" : v < 1e-12 ? "меньше 10⁻¹²" : sci(v));
+      });
+      return { x: i, html: "<b>шаг " + i + "</b><br>" + lines.join("<br>") };
+    });
+
+    OPTS.forEach((o) => {
+      const r = state.runs[o.key];
+      let txt;
+      if (r.diverged) txt = "улетел";
+      else if (r.finish === null) txt = "не дошёл за " + STEPS;
+      else txt = r.finish + " " + plural(r.finish, ["шаг", "шага", "шагов"]);
+      stats.set(o.key, txt);
+    });
+  }
+
+  let raf = null;
+  function togglePlay() {
+    if (state.playing) { state.playing = false; cancelAnimationFrame(raf); playBtn.textContent = "▶ Гонка"; return; }
+    state.playing = true; playBtn.textContent = "⏸ Пауза";
+    if (state.k >= STEPS) state.k = 0;
+    const t0 = performance.now(), k0 = state.k;
+    const tick = (now) => {
+      if (!state.playing) return;
+      state.k = Math.min(STEPS, k0 + Math.floor((now - t0) / 1000 * 60));
+      stepCtl.set(state.k);
+      draw();
+      if (state.k >= STEPS) { state.playing = false; playBtn.textContent = "▶ Гонка"; return; }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+  }
+
+  recompute(true);
+})();
+</script>
+</body>
+</html>

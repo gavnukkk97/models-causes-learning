@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>П10. Пуши засыпающим — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>П10. Пуши засыпающим</h1>
+  <p class="lead">Три недели CRM-кампании, 40 000 пользователей. Пуш поднимает активность на следующей неделе, CRM чаще шлёт пуши тем, кто не заходил. Сравните, что говорят о стратегии «пуш всем каждую неделю» обычные регрессии и g-методы.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div class="controls" id="buttons"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="chart"></div>
+    <div id="legend"></div>
+  </div>
+
+  <div class="card">
+    <div id="logs"></div>
+    <p class="note">Так выглядит обычный CRM-отчёт по тем же логам: доля забронировавших среди получивших 0, 1, 2 и 3 пуша.</p>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Поставьте нацеленность на засыпающих на ноль — пуши рассылаются случайно. Регрессия без контроля активности становится правой, а с контролем — продолжает ошибаться. Почему?<br>
+      2. Обнулите силу скрытого желания путешествовать. Регрессия с контролем активности приблизится к истине, но не дойдёт до неё. Какая из двух проблем осталась?<br>
+      3. Доведите нацеленность до максимума. Что происходит с IP-взвешиванием и g-формулой и при чём тут позитивность?
+    </div>
+    <p class="note" style="margin-top:10px">Эффект — разность долей забронировавших при стратегиях «пуш всем каждую неделю» и «никогда», в п. п. Регрессии — линейные, эффект в них — сумма коэффициентов при пушах. g-формула считает сумму по всем историям активности с долями из логов, IP-взвешивание — взвешенную долю броней у следовавших стратегии. Истина посчитана по механизму симуляции. Чтобы на 40 000 пользователей не мешал шум, вместо брони «да/нет» в логах записана её вероятность — средние от этого не меняются. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "П10", lesson: "course/tracks/causal/lesson-c10.md" });
+
+  const N = 40000, K = 3;
+  const state = { push: 1.5, target: 0.4, hidden: 1.2, seed: 10 };
+
+  // Параметры мира, как в практике: сила пуша масштабирует все его эффекты
+  function pars() {
+    const s = state.push;
+    return {
+      l0: 0, lu: state.hidden, c: -1.2, ll: 2.2, a: s, al: s * 2 / 3,
+      y0: -3.0, yl: 1.3, yu: state.hidden, ya: 0.4 * s, yal: 0.4 * s * 2 / 3,
+      p0: 0.5 + state.target / 2, p1: 0.5 - state.target / 2,
+    };
+  }
+  const σ = UI.logistic;
+
+  // Общие случайные числа: ползунки меняют мир, а не выборку
+  let R = null;
+  function generate() {
+    const rng = UI.rng(state.seed);
+    R = { z: new Float64Array(N), u: [] };
+    for (let j = 0; j < 7; j++) R.u.push(new Float64Array(N));
+    for (let i = 0; i < N; i++) {
+      R.z[i] = rng.normal();
+      for (let j = 0; j < 7; j++) R.u[j][i] = rng.uniform();
+    }
+  }
+
+  // Истина: интеграл по скрытому U на сетке и перебор историй активности
+  const UG = UI.linspace(-5, 5, 101), UW = UI.normalize(UG.map((u) => UI.normalPdf(u)));
+  function trueY(strat, p) {
+    let tot = 0;
+    UG.forEach((u, gi) => {
+      const pl1 = σ(p.l0 + p.lu * u);
+      for (let l1 = 0; l1 <= 1; l1++) {
+        const w1 = l1 ? pl1 : 1 - pl1, a1 = strat(l1);
+        const pl2 = σ(p.c + p.ll * l1 + a1 * (p.a - p.al * l1) + p.lu * u);
+        for (let l2 = 0; l2 <= 1; l2++) {
+          const w2 = l2 ? pl2 : 1 - pl2, a2 = strat(l2);
+          const pl3 = σ(p.c + p.ll * l2 + a2 * (p.a - p.al * l2) + p.lu * u);
+          for (let l3 = 0; l3 <= 1; l3++) {
+            const w3 = l3 ? pl3 : 1 - pl3, a3 = strat(l3);
+            tot += UW[gi] * w1 * w2 * w3 * σ(p.y0 + p.yl * l3 + a3 * (p.ya - p.yal * l3) + p.yu * u);
+          }
+        }
+      }
+    });
+    return tot;
+  }
+
+  // Логи кампании по правилу CRM
+  function simulate(p) {
+    const L = [new Uint8Array(N), new Uint8Array(N), new Uint8Array(N)];
+    const A = [new Uint8Array(N), new Uint8Array(N), new Uint8Array(N)];
+    const Y = new Float64Array(N);
+    for (let i = 0; i < N; i++) {
+      const u = R.z[i];
+      L[0][i] = R.u[0][i] < σ(p.l0 + p.lu * u) ? 1 : 0;
+      for (let k = 0; k < K; k++) {
+        A[k][i] = R.u[1 + 2 * k][i] < (L[k][i] ? p.p1 : p.p0) ? 1 : 0;
+        if (k + 1 < K) {
+          const l = L[k][i], a = A[k][i];
+          L[k + 1][i] = R.u[2 + 2 * k][i] < σ(p.c + p.ll * l + a * (p.a - p.al * l) + p.lu * u) ? 1 : 0;
+        }
+      }
+      const l3 = L[2][i], a3 = A[2][i];
+      // Вместо брони 0/1 берём её вероятность: среднее то же, а шума от монетки нет
+      Y[i] = σ(p.y0 + p.yl * l3 + a3 * (p.ya - p.yal * l3) + p.yu * u);
+    }
+    return { L, A, Y };
+  }
+
+  // Линейная регрессия: нормальные уравнения и метод Гаусса
+  function ols(cols, y) {
+    const m = cols.length + 1, XtX = [], Xty = new Array(m).fill(0);
+    for (let r = 0; r < m; r++) XtX.push(new Array(m).fill(0));
+    const x = new Array(m);
+    for (let i = 0; i < N; i++) {
+      x[0] = 1; for (let j = 1; j < m; j++) x[j] = cols[j - 1][i];
+      for (let r = 0; r < m; r++) { Xty[r] += x[r] * y[i]; for (let c = r; c < m; c++) XtX[r][c] += x[r] * x[c]; }
+    }
+    for (let r = 0; r < m; r++) for (let c = 0; c < r; c++) XtX[r][c] = XtX[c][r];
+    const M = XtX.map((row, r) => row.concat([Xty[r]]));
+    for (let c = 0; c < m; c++) {
+      let piv = c; for (let r = c + 1; r < m; r++) if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
+      [M[c], M[piv]] = [M[piv], M[c]];
+      if (Math.abs(M[c][c]) < 1e-12) return null;
+      for (let r = 0; r < m; r++) if (r !== c) { const f = M[r][c] / M[c][c]; for (let k = c; k <= m; k++) M[r][k] -= f * M[c][k]; }
+    }
+    return M.map((row, r) => row[m] / M[r][r]);
+  }
+
+  // Доли в ячейках истории: модели шагов g-формулы
+  function cellShare(keys, y) {
+    const size = 1 << keys.length, s = new Float64Array(size), n = new Float64Array(size);
+    for (let i = 0; i < N; i++) { let c = 0; for (const k of keys) c = c * 2 + k[i]; s[c] += y[i]; n[c] += 1; }
+    return { p: Array.from(s, (v, c) => (n[c] ? v / n[c] : NaN)), n };
+  }
+
+  function gFormula(d, strat) {
+    const p1 = UI.mean(Array.from(d.L[0]));
+    const t2 = cellShare([d.L[0], d.A[0]], d.L[1]).p;
+    const t3 = cellShare([d.L[0], d.A[0], d.L[1], d.A[1]], d.L[2]).p;
+    const ty = cellShare([d.L[0], d.A[0], d.L[1], d.A[1], d.L[2], d.A[2]], d.Y).p;
+    let tot = 0;
+    for (let l1 = 0; l1 <= 1; l1++) {
+      const a1 = strat(l1), w1 = l1 ? p1 : 1 - p1, q2 = t2[l1 * 2 + a1];
+      for (let l2 = 0; l2 <= 1; l2++) {
+        const a2 = strat(l2), w2 = l2 ? q2 : 1 - q2, c3 = ((l1 * 2 + a1) * 2 + l2) * 2 + a2, q3 = t3[c3];
+        for (let l3 = 0; l3 <= 1; l3++) {
+          const a3 = strat(l3), w3 = l3 ? q3 : 1 - q3;
+          const w = w1 * w2 * w3;
+          if (w === 0) continue;
+          tot += w * ty[(c3 * 2 + l3) * 2 + a3];
+        }
+      }
+    }
+    return tot; // NaN, если для нужной истории нет наблюдений (нарушена позитивность)
+  }
+
+  function ipw(d, strat) {
+    const pk = [0, 1, 2].map((k) => cellShare([d.L[k]], d.A[k]).p);
+    let sw = 0, swy = 0, nf = 0, wmax = 0;
+    for (let i = 0; i < N; i++) {
+      let w = 1, follow = true;
+      for (let k = 0; k < K; k++) {
+        const l = d.L[k][i], a = d.A[k][i];
+        if (a !== strat(l)) { follow = false; break; }
+        w /= a ? pk[k][l] : 1 - pk[k][l];
+      }
+      if (!follow) continue;
+      nf++; sw += w; swy += w * d.Y[i]; if (w > wmax) wmax = w;
+    }
+    return { y: nf ? swy / sw : NaN, nf, wmax };
+  }
+
+  const ALWAYS = () => 1, NEVER = () => 0;
+
+  const ctl = UI.$("#controls");
+  UI.slider(ctl, { label: "Сила пуша", min: 0, max: 2.5, step: 0.1, value: state.push, format: (v) => UI.num(v, 1), onInput: (v) => { state.push = v; draw(); } });
+  UI.slider(ctl, { label: "Нацеленность CRM на засыпающих", min: 0, max: 0.96, step: 0.02, value: state.target, format: (v) => "пуш " + UI.pct(0.5 + v / 2, 0) + " / " + UI.pct(0.5 - v / 2, 0), onInput: (v) => { state.target = v; draw(); } });
+  UI.slider(ctl, { label: "Сила скрытого желания путешествовать", min: 0, max: 2, step: 0.1, value: state.hidden, format: (v) => UI.num(v, 1), onInput: (v) => { state.hidden = v; draw(); } });
+  UI.button(UI.$("#buttons"), { label: "Новая выборка", onClick: () => { state.seed += 1; generate(); draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "truth", label: "Истина" },
+    { key: "nol", label: "Регрессия без контроля" },
+    { key: "l", label: "Регрессия с контролем" },
+    { key: "g", label: "g-формула" },
+    { key: "ipw", label: "IP-взвешивание" },
+    { key: "w", label: "Следовали «всем» / макс. вес" },
+  ]);
+
+  const NAMES = ["регрессия без\nконтроля", "регрессия с\nконтролем", "g-формула", "IP-взвешивание"];
+  const chart = UI.chart(UI.$("#chart"), {
+    height: 320, title: "Эффект «пуш всем каждую неделю» против «никогда», п. п.",
+    x: { domain: [-0.6, 3.6], ticks: [0, 1, 2, 3], format: (v) => ["регрессия без контроля", "регрессия с контролем", "g-формула", "IP-взвешивание"][v] || "" },
+    y: { domain: [-20, 10], format: (v) => UI.num(v, 0) },
+  });
+  UI.legend(UI.$("#legend"), [
+    { label: "обычные регрессии", color: "var(--context)", kind: "dot" },
+    { label: "g-методы", color: "var(--series-1)", kind: "dot" },
+    { label: "истина", color: "var(--truth)", kind: "dash" },
+  ]);
+  const logs = UI.chart(UI.$("#logs"), {
+    height: 230, title: "В логах: доля забронировавших по числу полученных пушей",
+    x: { domain: [-0.6, 3.6], ticks: [0, 1, 2, 3], format: (v) => v + " пуш." },
+    y: { domain: [0, 0.4], format: (v) => UI.pct(v, 0) },
+  });
+
+  const fmtPP = (v) => (isFinite(v) ? UI.signed(100 * v, 1, " п. п.") : "нет данных");
+
+  function draw() {
+    const p = pars();
+    const d = simulate(p);
+    const truth = trueY(ALWAYS, p) - trueY(NEVER, p);
+    const bNo = ols(d.A, d.Y), bL = ols(d.A.concat(d.L), d.Y);
+    const rNo = bNo ? bNo[1] + bNo[2] + bNo[3] : NaN, rL = bL ? bL[1] + bL[2] + bL[3] : NaN;
+    const g = gFormula(d, ALWAYS) - gFormula(d, NEVER);
+    const iA = ipw(d, ALWAYS), i0 = ipw(d, NEVER);
+    const iw = iA.y - i0.y;
+
+    stats.set("truth", fmtPP(truth));
+    stats.set("nol", fmtPP(rNo));
+    stats.set("l", fmtPP(rL));
+    stats.set("g", fmtPP(g));
+    stats.set("ipw", fmtPP(iw));
+    stats.set("w", UI.num(iA.nf) + " / " + (iA.nf ? UI.num(iA.wmax, iA.wmax < 100 ? 1 : 0) : "—"));
+
+    const vals = [rNo, rL, g, iw].map((v) => 100 * v);
+    const fin = vals.filter(isFinite).concat([100 * truth, 0]);
+    const lo = Math.min(-2, Math.min.apply(null, fin)), hi = Math.max(2, Math.max.apply(null, fin));
+    const pad = (hi - lo) * 0.15;
+    chart.setY([lo - pad, hi + pad]);
+    chart.clear();
+    vals.forEach((v, i) => {
+      if (!isFinite(v)) { chart.text(i, 0, "нет данных", { anchor: "middle", dy: -8 }); return; }
+      chart.bars([[i, v]], { width: 0.55, color: i < 2 ? "--context" : "--series-1" });
+      chart.text(i, v, UI.num(v, 1), { anchor: "middle", dy: v >= 0 ? -6 : 16 });
+    });
+    chart.hline(0, { color: "var(--axis)", dash: "", width: 1 });
+    chart.hline(100 * truth, { color: "var(--truth)" });
+    chart.text(-0.55, 100 * truth, "истина " + UI.num(100 * truth, 1) + " п. п.", { anchor: "start", dy: -6 });
+    chart.hover((x) => {
+      const i = Math.round(x);
+      if (i < 0 || i > 3) return null;
+      return { x: i, html: "<b>" + NAMES[i].replace("\n", " ") + "</b><br>оценка: " + fmtPP(vals[i] / 100) + "<br>истина: " + fmtPP(truth) };
+    });
+
+    // CRM-отчёт: бронь по числу пушей
+    const s = [0, 0, 0, 0], n = [0, 0, 0, 0];
+    for (let i = 0; i < N; i++) { const c = d.A[0][i] + d.A[1][i] + d.A[2][i]; s[c] += d.Y[i]; n[c]++; }
+    const rates = s.map((v, c) => (n[c] ? v / n[c] : NaN));
+    logs.setY([0, Math.max(0.1, ...rates.filter(isFinite)) * 1.25]);
+    logs.clear();
+    rates.forEach((r, c) => {
+      if (!isFinite(r)) return;
+      logs.bars([[c, r]], { width: 0.55, color: "--series-2" });
+      logs.text(c, r, UI.pct(r, 1), { anchor: "middle", dy: -6 });
+    });
+    logs.hover((x) => {
+      const c = Math.round(x);
+      if (c < 0 || c > 3) return null;
+      return { x: c, html: "<b>" + c + " пуш.</b><br>пользователей: " + UI.num(n[c]) + "<br>забронировали: " + (isFinite(rates[c]) ? UI.pct(rates[c], 1) : "—") };
+    });
+  }
+
+  generate();
+  draw();
+})();
+</script>
+</body>
+</html>

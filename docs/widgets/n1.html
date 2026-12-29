@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Н1. Формы и расширение — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+<style>
+  #chart .axis line { display: none; }
+  #align td.stretch { color: var(--series-1); }
+  #align td.err { color: var(--series-2); font-weight: 600; }
+  #align td.pad { color: var(--text-secondary); }
+  #align { margin-top: 6px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Н1. Формы и расширение</h1>
+  <p class="lead">Выберите два тензора «Чемодана» — цены, сборы, доплаты — и операцию. Виджет выровняет формы по правому краю, как это делает numpy, и покажет форму результата или ошибку. Наведите курсор на ячейку: подсветятся элементы, из которых она получилась.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div class="controls" id="checks"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="chart"></div>
+    <div id="legend"></div>
+  </div>
+
+  <div class="card">
+    <b style="font-size:14px">Выравнивание форм по правому краю</b>
+    <table class="data" id="align"></table>
+    <p class="note" id="verdict" style="margin:8px 0 0"></p>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Выберите A = «цены (3, 4)» и B = «сбор (3,)». Почему ошибка? Смените B на «сбор (3, 1)» и наведите курсор на ячейки результата.<br>
+      2. Выберите A = «цены (3, 4, 2)» и B = «доплата за день (4,)» — ошибка. Смените B на «доплата за день (4, 1)» и наведите курсор на ячейку результата: какие элементы A и B в ней встретились?<br>
+      3. Выберите A = «факт (4,)», B = «прогноз (4, 1)» и операцию «−» — это ловушка (n,) − (n, 1). Откуда взялась матрица 4 × 4? Затем включите «сумма по последней оси».
+    </div>
+    <p class="note" style="margin-top:10px">Значения — тыс. ₽. Направления: Москва — Сочи, Казань, Ереван; дни: пн, вт, пт, сб; платформы: приложение и веб. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "Н1", lesson: "course/tracks/nn/lesson-n1.md" });
+
+  // ---------- тензоры: форма + значения по строкам (row-major) ----------
+  const base = [14.0, 9.0, 24.0], dayF = [1.00, 0.97, 1.10, 1.15], platF = [1.00, 1.02];
+  const r1 = (v) => Math.round(v * 10) / 10;
+  const p2 = [], p3 = [];
+  base.forEach((b) => dayF.forEach((d) => { p2.push(r1(b * d)); platF.forEach((p) => p3.push(r1(b * d * p))); }));
+  const fee = [0.3, 0.25, 0.5], extra = [0, 0, 0.2, 0.3];
+  const T = {
+    p2: { label: "цены (3, 4)", shape: [3, 4], data: p2, about: "направление × день" },
+    p3: { label: "цены (3, 4, 2)", shape: [3, 4, 2], data: p3, about: "направление × день × платформа" },
+    s0: { label: "сервисный сбор ()", shape: [], data: [0.3], about: "одно число" },
+    r3: { label: "сбор (3,)", shape: [3], data: fee, about: "по направлениям, вектор" },
+    r31: { label: "сбор (3, 1)", shape: [3, 1], data: fee, about: "по направлениям, столбец" },
+    r311: { label: "сбор (3, 1, 1)", shape: [3, 1, 1], data: fee, about: "по направлениям, ранг 3" },
+    d4: { label: "доплата за день (4,)", shape: [4], data: extra, about: "по дням, вектор" },
+    d41: { label: "доплата за день (4, 1)", shape: [4, 1], data: extra, about: "по дням, столбец" },
+    d14: { label: "доплата за день (1, 4)", shape: [1, 4], data: extra, about: "по дням, строка" },
+    pl2: { label: "сбор платформы (2,)", shape: [2], data: [0, 0.15], about: "по платформам" },
+    f4: { label: "факт (4,)", shape: [4], data: [14.2, 15.1, 13.8, 16.0], about: "цены четырёх билетов" },
+    f41: { label: "прогноз (4, 1)", shape: [4, 1], data: [14.0, 15.0, 14.0, 15.5], about: "прогнозы столбцом" },
+  };
+  const OPS = { "+": (a, b) => a + b, "−": (a, b) => a - b, "×": (a, b) => a * b };
+  const state = { a: "p2", b: "r3", op: "+", ghost: false, sum: false };
+
+  const shapeStr = (s) => (s.length === 0 ? "()" : s.length === 1 ? "(" + s[0] + ",)" : "(" + s.join(", ") + ")");
+  const npStr = (s) => (s.length === 1 ? "(" + s[0] + ",)" : "(" + s.join(",") + ")");
+  const prod = (s) => s.reduce((p, v) => p * v, 1);
+  function unravel(k, s) { const idx = new Array(s.length); for (let i = s.length - 1; i >= 0; i--) { idx[i] = k % s[i]; k = Math.floor(k / s[i]); } return idx; }
+  function ravel(idx, s) { let k = 0; for (let i = 0; i < s.length; i++) k = k * s[i] + idx[i]; return k; }
+  const fmtv = (v) => UI.num(v, Math.abs(v * 10 - Math.round(v * 10)) > 1e-9 ? 2 : 1);
+  const idxStr = (idx) => "[" + idx.join(", ") + "]";
+
+  // Правило расширения: выравнивание справа, длины равны или одна из них 1
+  function broadcast(a, b) {
+    const n = Math.max(a.length, b.length);
+    const A = Array(n - a.length).fill(1).concat(a), B = Array(n - b.length).fill(1).concat(b);
+    const out = [], status = [];
+    for (let i = 0; i < n; i++) {
+      if (A[i] === B[i]) { out.push(A[i]); status.push("eq"); }
+      else if (A[i] === 1) { out.push(B[i]); status.push("A"); }
+      else if (B[i] === 1) { out.push(A[i]); status.push("B"); }
+      else { out.push(null); status.push("err"); }
+    }
+    return { n, A, B, out, status, ok: status.indexOf("err") < 0, padA: n - a.length, padB: n - b.length };
+  }
+  // Индекс результата → индекс в исходном тензоре (растянутые оси читаются с нуля)
+  function srcIndex(ridx, pad, padded) { return ridx.slice(pad).map((v, i) => (padded[i + pad] === 1 ? 0 : v)); }
+
+  // ---------- элементы управления ----------
+  const ctl = UI.$("#controls");
+  const opts = Object.keys(T).map((k) => ({ value: k, label: T[k].label }));
+  UI.select(ctl, { label: "Тензор A", value: state.a, options: opts, onChange: (v) => { state.a = v; draw(); } });
+  UI.select(ctl, { label: "Операция", value: state.op, options: Object.keys(OPS).map((k) => ({ value: k, label: "A " + k + " B" })), onChange: (v) => { state.op = v; draw(); } });
+  UI.select(ctl, { label: "Тензор B", value: state.b, options: opts, onChange: (v) => { state.b = v; draw(); } });
+  const chk = UI.$("#checks");
+  UI.check(chk, { label: "показать растянутые копии", checked: false, onChange: (v) => { state.ghost = v; draw(); } });
+  UI.check(chk, { label: "сумма результата по последней оси", checked: false, onChange: (v) => { state.sum = v; draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "a", label: "Форма A · ранг" },
+    { key: "b", label: "Форма B · ранг" },
+    { key: "r", label: "Форма результата" },
+    { key: "n", label: "Элементов в результате" },
+  ]);
+
+  const W = 860, H = 270;
+  const chart = UI.chart(UI.$("#chart"), { width: W, height: H, margin: { t: 8, r: 8, b: 8, l: 8 }, x: { domain: [0, 1], hide: true }, y: { domain: [0, 1], hide: true } });
+  const crossLine = chart.root.querySelector(":scope > line");
+  if (crossLine) crossLine.style.display = "none";
+  UI.legend(UI.$("#legend"), [
+    { label: "элемент тензора", color: "var(--series-1)", kind: "area" },
+    { label: "растянутая копия (не хранится в памяти)", color: "var(--context)", kind: "dash" },
+    { label: "подсветка при наведении", color: "var(--series-2)", kind: "line" },
+  ]);
+
+  // Положение курсора в координатах viewBox: ловим до обработчика графика (фаза захвата)
+  let mouse = { x: -1, y: -1 };
+  chart.wrap.addEventListener("mousemove", (ev) => {
+    const r = chart.root.getBoundingClientRect();
+    mouse = { x: ((ev.clientX - r.left) / r.width) * W, y: ((ev.clientY - r.top) / r.height) * H };
+  }, true);
+  chart.wrap.addEventListener("mouseleave", () => unhighlight());
+
+  let cells = [], lit = [];
+  function rect(x, y, w, h, attrs) { return chart.raw("rect", Object.assign({ x, y, width: w, height: h, rx: 2 }, attrs)); }
+  function text(x, y, str, attrs) { const t = chart.raw("text", Object.assign({ x, y, class: "dlabel" }, attrs)); t.textContent = str; return t; }
+
+  // Раскладка тензора на экране: ранг 3 — слои-матрицы слева направо
+  function grid(shape) {
+    const s = shape;
+    if (s.length === 0) return { L: 1, R: 1, C: 1 };
+    if (s.length === 1) return { L: 1, R: 1, C: s[0] };
+    if (s.length === 2) return { L: 1, R: s[0], C: s[1] };
+    return { L: s[0], R: s[1], C: s[2] };
+  }
+  const GAP = 0.45;
+  const blockW = (shape) => { const g = grid(shape); return g.L * g.C + (g.L - 1) * GAP; };
+
+  // Рисует тензор: shape — форма на экране, value(k) — значение k-го элемента, ghost(k) — копия ли это
+  function drawBlock(kind, shape, value, x0, y0, cs, title, ghost) {
+    const g = grid(shape), fs = Math.min(11.5, cs * 0.33);
+    text(x0, y0 - 10, title, { "font-size": 12.5, "font-weight": 600 });
+    if (shape.length === 3) for (let l = 0; l < g.L; l++) text(x0 + l * (g.C + GAP) * cs + 2, y0 + g.R * cs + 14, "[" + l + "]", { "font-size": 11, class: "dlabel secondary" });
+    const n = prod(shape);
+    for (let k = 0; k < n; k++) {
+      const idx = unravel(k, shape);
+      let l = 0, r = 0, c = 0;
+      if (shape.length === 1) c = idx[0];
+      if (shape.length === 2) { r = idx[0]; c = idx[1]; }
+      if (shape.length === 3) { l = idx[0]; r = idx[1]; c = idx[2]; }
+      const x = x0 + (l * (g.C + GAP) + c) * cs, y = y0 + r * cs;
+      const gh = ghost && ghost(k);
+      const el = rect(x + 1, y + 1, cs - 2, cs - 2, gh
+        ? { fill: "var(--surface-1)", stroke: "var(--context)", "stroke-dasharray": "3 3", "stroke-width": 1 }
+        : { fill: "var(--series-1)", "fill-opacity": kind === "R" || kind === "S" ? 0.30 : 0.14, stroke: "var(--series-1)", "stroke-width": 1 });
+      const t = text(x + cs / 2, y + cs / 2 + fs * 0.36, fmtv(value(k)), { "text-anchor": "middle", "font-size": fs });
+      if (gh) t.setAttribute("class", "dlabel secondary");
+      cells.push({ kind, k, x, y, w: cs, h: cs, el, gh });
+    }
+  }
+  function unhighlight() {
+    lit.forEach((c) => { c.el.setAttribute("stroke", c.gh ? "var(--context)" : "var(--series-1)"); c.el.setAttribute("stroke-width", 1); });
+    lit = [];
+  }
+  function highlight(pred) {
+    unhighlight();
+    cells.forEach((c) => { if (pred(c)) { c.el.setAttribute("stroke", "var(--series-2)"); c.el.setAttribute("stroke-width", 3); lit.push(c); } });
+  }
+
+  function draw() {
+    const A = T[state.a], B = T[state.b], f = OPS[state.op];
+    const bc = broadcast(A.shape, B.shape);
+    const R = bc.ok ? bc.out : null;
+    const rData = R ? Array.from({ length: prod(R) }, (_, k) => {
+      const ri = unravel(k, R);
+      return f(A.data[ravel(srcIndex(ri, bc.padA, bc.A), A.shape)], B.data[ravel(srcIndex(ri, bc.padB, bc.B), B.shape)]);
+    }) : null;
+    const canSum = R && R.length > 0;
+    const S = state.sum && canSum ? R.slice(0, -1) : null;
+    const sData = S ? Array.from({ length: prod(S) }, (_, k) => { let s = 0; const last = R[R.length - 1]; for (let j = 0; j < last; j++) s += rData[k * last + j]; return s; }) : null;
+
+    // Числа
+    stats.set("a", shapeStr(A.shape) + " · " + A.shape.length);
+    stats.set("b", shapeStr(B.shape) + " · " + B.shape.length);
+    stats.set("r", R ? shapeStr(R) + (S ? " → " + shapeStr(S) : "") : "ошибка");
+    stats.set("n", R ? UI.num(prod(R)) + (S ? " → " + UI.num(prod(S)) : "") : "—");
+
+    // Таблица выравнивания
+    const tb = UI.$("#align");
+    let html = "<tr><th></th>" + bc.A.map((_, i) => "<th>ось " + UI.num(i - bc.n) + "</th>").join("") + "</tr>";
+    const row = (name, arr, pad) => "<tr><td>" + name + "</td>" + arr.map((v, i) => i < pad ? '<td class="pad" title="недостающая ось слева считается осью длины 1">(1)</td>' : "<td>" + v + "</td>").join("") + "</tr>";
+    html += row("A " + shapeStr(A.shape), bc.A, bc.padA) + row("B " + shapeStr(B.shape), bc.B, bc.padB);
+    html += "<tr><td><b>результат</b></td>" + bc.status.map((st, i) => {
+      if (st === "eq") return "<td><b>" + bc.out[i] + "</b></td>";
+      if (st === "err") return '<td class="err">ошибка: ' + bc.A[i] + " и " + bc.B[i] + "</td>";
+      return '<td class="stretch"><b>' + bc.out[i] + "</b> (растягиваем " + st + ": 1 → " + bc.out[i] + ")</td>";
+    }).join("") + "</tr>";
+    if (bc.n === 0) html = "<tr><td>оба тензора — скаляры: осей нет, результат — скаляр ()</td></tr>";
+    tb.innerHTML = html;
+    const names = { A: "A", B: "B" };
+    let verdict;
+    if (!bc.ok) {
+      const i = bc.status.indexOf("err");
+      verdict = "Ошибка: на оси " + UI.num(i - bc.n) + " длины " + bc.A[i] + " и " + bc.B[i] + ", и ни одна не равна 1. numpy ответит: «operands could not be broadcast together with shapes " + npStr(A.shape) + " " + npStr(B.shape) + "».";
+    } else {
+      const st = bc.status.map((s, i) => (s === "A" || s === "B") ? names[s] + " вдоль оси " + UI.num(i - bc.n) + " (1 → " + bc.out[i] + ")" : null).filter(Boolean);
+      verdict = "Формы совместимы, результат " + shapeStr(R) + ". " + (st.length ? "Растягиваются: " + st.join("; ") + "." : "Растягивать ничего не нужно: формы совпадают.");
+      if (state.sum) verdict += canSum ? " Сумма по последней оси убирает её: " + shapeStr(R) + " → " + shapeStr(S) + "." : " У скаляра нет осей — суммировать не по чему.";
+      if (state.op === "−" && A.shape.length === 1 && B.shape.length === 2 && B.shape[1] === 1 && A.shape[0] === B.shape[0]) verdict += " Это ловушка: вместо " + A.shape[0] + " разностей «факт минус прогноз» получилось " + prod(R) + " попарных.";
+    }
+    UI.$("#verdict").textContent = verdict;
+
+    // Рисунок
+    chart.clear(); cells = []; lit = [];
+    const showA = state.ghost && R ? R : A.shape, showB = state.ghost && R ? R : B.shape;
+    const blocks = [showA, showB, R || [3], S || null].filter(Boolean);
+    const opW = 1.3;
+    const totalCells = blocks.reduce((s, b) => s + blockW(b), 0) + opW * (blocks.length - 1);
+    const maxRows = Math.max.apply(null, blocks.map((b) => grid(b).R));
+    const cs = Math.max(18, Math.min(40, (W - 30) / totalCells, (H - 80) / maxRows));
+    let x = (W - totalCells * cs) / 2;
+    const y0 = 40 + Math.max(0, (H - 80 - maxRows * cs) / 2);
+    const ghostOf = (pad, padded) => (k) => R ? unravel(k, R).some((v, i) => (i < pad || padded[i] === 1) && v > 0) : false;
+    const valA = (k) => (state.ghost && R ? A.data[ravel(srcIndex(unravel(k, R), bc.padA, bc.A), A.shape)] : A.data[k]);
+    const valB = (k) => (state.ghost && R ? B.data[ravel(srcIndex(unravel(k, R), bc.padB, bc.B), B.shape)] : B.data[k]);
+    const opText = (x, s) => text(x + (opW * cs) / 2, y0 + (maxRows * cs) / 2 + 7, s, { "text-anchor": "middle", "font-size": 22 });
+
+    drawBlock("A", showA, valA, x, y0, cs, "A: " + A.label, state.ghost && R ? ghostOf(bc.padA, bc.A) : null);
+    x += blockW(showA) * cs; opText(x, state.op); x += opW * cs;
+    drawBlock("B", showB, valB, x, y0, cs, "B: " + B.label, state.ghost && R ? ghostOf(bc.padB, bc.B) : null);
+    x += blockW(showB) * cs; opText(x, "="); x += opW * cs;
+    if (R) {
+      drawBlock("R", R, (k) => rData[k], x, y0, cs, "результат " + shapeStr(R));
+      x += blockW(R) * cs;
+      if (S) { opText(x, "Σ"); x += opW * cs; drawBlock("S", S, (k) => sData[k], x, y0, cs, "сумма по оси −1 " + shapeStr(S)); }
+    } else {
+      rect(x, y0, cs * 3.2, cs * Math.min(maxRows, 2), { fill: "none", stroke: "var(--series-2)", "stroke-dasharray": "5 4", "stroke-width": 1.5 });
+      text(x + cs * 1.6, y0 + cs * Math.min(maxRows, 2) / 2 + 4, "ошибка", { "text-anchor": "middle", "font-size": 13, "font-weight": 600 });
+      text(x, y0 - 10, "результат", { "font-size": 12.5, "font-weight": 600 });
+    }
+
+    // Наведение: какие элементы встретились в ячейке
+    chart.hover(() => {
+      const c = cells.find((q) => mouse.x >= q.x && mouse.x <= q.x + q.w && mouse.y >= q.y && mouse.y <= q.y + q.h);
+      if (!c) { unhighlight(); return null; }
+      const kA = (ri) => ravel(srcIndex(ri, bc.padA, bc.A), A.shape), kB = (ri) => ravel(srcIndex(ri, bc.padB, bc.B), B.shape);
+      if (c.kind === "R") {
+        const ri = unravel(c.k, R), ia = srcIndex(ri, bc.padA, bc.A), ib = srcIndex(ri, bc.padB, bc.B);
+        highlight((q) => q === c || (q.kind === "A" && (state.ghost ? q.k === c.k : q.k === kA(ri))) || (q.kind === "B" && (state.ghost ? q.k === c.k : q.k === kB(ri))));
+        return { html: "<b>результат" + idxStr(ri) + "</b><br>= A" + idxStr(ia) + " " + state.op + " B" + idxStr(ib) + "<br>= " + fmtv(A.data[kA(ri)]) + " " + state.op + " " + fmtv(B.data[kB(ri)]) + " = " + fmtv(rData[c.k]) };
+      }
+      if (c.kind === "S") {
+        const last = R[R.length - 1];
+        highlight((q) => q === c || (q.kind === "R" && Math.floor(q.k / last) === c.k));
+        return { html: "<b>сумма" + idxStr(unravel(c.k, S)) + "</b><br>сложены " + last + " элемента последней оси:<br>" + UI.num(sData[c.k], 2) };
+      }
+      // Ячейка A или B: в скольких ячейках результата она участвует
+      const t = c.kind === "A" ? A : B;
+      const own = state.ghost && R ? (c.kind === "A" ? kA(unravel(c.k, R)) : kB(unravel(c.k, R))) : c.k;
+      let used = 0;
+      if (R) for (let k = 0; k < prod(R); k++) if ((c.kind === "A" ? kA(unravel(k, R)) : kB(unravel(k, R))) === own) used++;
+      highlight((q) => q.kind === c.kind && (state.ghost && R ? (c.kind === "A" ? kA(unravel(q.k, R)) : kB(unravel(q.k, R))) === own : q.k === own) || (R && q.kind === "R" && (c.kind === "A" ? kA(unravel(q.k, R)) : kB(unravel(q.k, R))) === own));
+      return { html: "<b>" + c.kind + idxStr(unravel(own, t.shape)) + " = " + fmtv(t.data[own]) + "</b><br>" + t.about + (R ? "<br>использован в ячейках результата: " + used : "") + (c.gh ? "<br><i>это растянутая копия</i>" : "") };
+    });
+  }
+  draw();
+})();
+</script>
+</body>
+</html>

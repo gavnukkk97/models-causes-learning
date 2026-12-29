@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Б5. Переобучение — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>Б5. Степень полинома и ошибка на новых данных</h1>
+  <p class="lead">Недельный спрос на направлении Казань — Сочи за прошлый сезон: 18 недель. Подгоняем полином выбранной степени и смотрим на три ошибки: на обучении, по кросс-валидации LOO и на следующем сезоне. Ширина априора на коэффициенты — ваш рычаг против переобучения.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="chart1"></div>
+    <div id="legend1"></div>
+  </div>
+
+  <div class="card">
+    <div id="chart2"></div>
+    <div id="legend2"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Почти плоский априор (s = 1 000): двигайте степень от 0 до 10. Где ошибка на новом сезоне минимальна и что в это время делает ошибка на обучении?<br>
+      2. Поставьте степень 10 и сужайте априор от 1 000 до 0,3. При какой ширине ошибка на новом сезоне наименьшая и что происходит, когда априор слишком узкий?<br>
+      3. Нажмите «Новый сезон» несколько раз при почти плоском априоре. Совпадает ли лучшая степень по LOO с лучшей на новом сезоне?
+    </div>
+    <p class="note" style="margin-top:10px">Модель: спрос (стандартизованный) ~ Normal(b0 + b1·x + … + bd·x^d, σ), x — неделя, переведённая в отрезок от −1 до 1; априор bk ~ Normal(0, s). Ради скорости σ считаем известным (шум 80 броней), тогда центр апостериора — решение гребневой регрессии с λ = σ² / s², а LOO для каждой недели считается точно по формуле остаток / (1 − h<sub>ii</sub>) без 18 переобучений. Ошибка на новом сезоне — ожидаемая: √(среднее (прогноз − истина)² + 80²), её можно посчитать только в симуляции, где истина известна. «Сезон из практики» — те же 18 недель, что в practice_b5.py; числа близки к практике, но не совпадают до единицы: там σ оценивается. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "Б5", lesson: "course/tracks/bayes/lesson-b5.md" });
+
+  const WEEKS = UI.linspace(18, 35, 18);
+  const NOISE = 80, DMAX = 10, YMAX2 = 300;
+  const PRACTICE = [197.8, 174.5, 290.4, 390.2, 514.9, 522.9, 578.5, 675.7, 903.8, 1050.3, 971.8, 830.8, 787.2, 896.5, 679.0, 425.6, 477.3, 333.5];
+  const PRACTICE_NEXT = [211.6, 241.4, 253.2, 400.8, 419.0, 467.0, 655.5, 804.9, 712.5, 899.0, 871.5, 915.7, 760.7, 770.1, 659.7, 539.8, 400.2, 394.9];
+  const truth = (w) => 250 + 650 * Math.exp(-Math.pow((w - 28) / 5, 2)) + 5 * (w - 18);
+  const xOf = (w) => (w - 26.5) / 8.5;
+  const F = WEEKS.map(truth);
+
+  const state = { d: 4, logS: 3, seed: 0, next: true };
+
+  const ctl = UI.$("#controls");
+  const sD = UI.slider(ctl, { label: "Степень полинома", min: 0, max: DMAX, step: 1, value: state.d, onInput: (v) => { state.d = v; draw(); } });
+  UI.slider(ctl, { label: "Ширина априора s", min: -0.5, max: 3, step: 0.05, value: state.logS, format: (v) => fmtS(Math.pow(10, v)), onInput: (v) => { state.logS = v; draw(); } });
+  const sel = UI.select(ctl, { label: "Данные", value: "practice", options: [{ value: "practice", label: "сезон из практики" }, { value: "random", label: "случайный сезон" }],
+    onChange: (v) => { state.seed = v === "practice" ? 0 : Math.max(1, state.seed); draw(); } });
+  UI.button(ctl, { label: "Новый сезон", onClick: () => { state.seed += 1; sel.set("random"); draw(); } });
+  UI.check(ctl, { label: "показать следующий сезон", checked: state.next, onChange: (v) => { state.next = v; draw(); } });
+
+  function fmtS(s) { return s >= 10 ? UI.num(Math.round(s / Math.pow(10, Math.floor(Math.log10(s)) - 1)) * Math.pow(10, Math.floor(Math.log10(s)) - 1), 0) : UI.num(s, s < 1 ? 2 : 1); }
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "tr", label: "RMSE на обучении" },
+    { key: "loo", label: "RMSE по LOO" },
+    { key: "te", label: "RMSE на новом сезоне" },
+    { key: "best", label: "Лучшая степень: LOO / новый сезон" },
+  ]);
+
+  const chart1 = UI.chart(UI.$("#chart1"), {
+    height: 320, title: "Спрос по неделям и подогнанный полином",
+    x: { domain: [17.5, 35.5], label: "неделя года", format: (v) => UI.num(v, 0) },
+    y: { domain: [0, 1250], label: "бронирований в неделю", format: (v) => UI.num(v, 0) },
+  });
+  UI.legend(UI.$("#legend1"), [
+    { label: "прошлый сезон (обучение)", color: "var(--text-primary)", kind: "dot" },
+    { label: "следующий сезон", color: "var(--context)", kind: "dot" },
+    { label: "полином", color: "var(--series-1)", kind: "line" },
+    { label: "истинный спрос", color: "var(--truth)", kind: "dash" },
+  ]);
+  const chart2 = UI.chart(UI.$("#chart2"), {
+    height: 300, title: "Ошибка по степеням полинома при текущем априоре",
+    x: { domain: [-0.4, DMAX + 0.4], label: "степень полинома", format: (v) => UI.num(v, 0), ticks: UI.linspace(0, DMAX, DMAX + 1) },
+    y: { domain: [0, YMAX2], label: "RMSE, броней в неделю", format: (v) => UI.num(v, 0) },
+  });
+  UI.legend(UI.$("#legend2"), [
+    { label: "на обучении", color: "var(--context)", kind: "line" },
+    { label: "LOO", color: "var(--series-2)", kind: "line" },
+    { label: "на новом сезоне", color: "var(--series-1)", kind: "line" },
+  ]);
+
+  // Обращение симметричной матрицы методом Гаусса — Жордана с выбором ведущего элемента
+  function inverse(A) {
+    const n = A.length;
+    const M = A.map((row, i) => row.concat(Array.from({ length: n }, (_, j) => (i === j ? 1 : 0))));
+    for (let c = 0; c < n; c++) {
+      let piv = c;
+      for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
+      [M[c], M[piv]] = [M[piv], M[c]];
+      const p = M[c][c];
+      for (let k = 0; k < 2 * n; k++) M[c][k] /= p;
+      for (let r = 0; r < n; r++) if (r !== c) { const f = M[r][c]; if (f !== 0) for (let k = 0; k < 2 * n; k++) M[r][k] -= f * M[c][k]; }
+    }
+    return M.map((row) => row.slice(n));
+  }
+
+  function season(seed) {
+    if (seed === 0) return { y: PRACTICE, next: PRACTICE_NEXT };
+    const rng = UI.rng(1000 + seed);
+    return { y: F.map((f) => f + rng.normal(0, NOISE)), next: F.map((f) => f + rng.normal(0, NOISE)) };
+  }
+
+  // Апостериорный центр (гребневая регрессия), RMSE обучения, LOO и нового сезона
+  function fitDegree(d, s, y, ym, ysd) {
+    const ys = y.map((v) => (v - ym) / ysd);
+    const sig0 = NOISE / ysd, lam = (sig0 * sig0) / (s * s);
+    const X = WEEKS.map((w) => { const x = xOf(w), row = [1]; for (let k = 1; k <= d; k++) row.push(row[k - 1] * x); return row; });
+    const p = d + 1, A = [], Xty = new Array(p).fill(0);
+    for (let a = 0; a < p; a++) { A.push(new Array(p).fill(0)); A[a][a] = lam; }
+    X.forEach((row, i) => { for (let a = 0; a < p; a++) { Xty[a] += row[a] * ys[i]; for (let b = 0; b < p; b++) A[a][b] += row[a] * row[b]; } });
+    const Ai = inverse(A);
+    const beta = Ai.map((r) => r.reduce((acc, v, j) => acc + v * Xty[j], 0));
+    let tr = 0, loo = 0, te = 0;
+    X.forEach((row, i) => {
+      const mu = row.reduce((acc, v, j) => acc + v * beta[j], 0);
+      let h = 0;
+      for (let a = 0; a < p; a++) for (let b = 0; b < p; b++) h += row[a] * Ai[a][b] * row[b];
+      const e = (ys[i] - mu) * ysd, f = mu * ysd + ym;
+      tr += e * e; loo += Math.pow(e / (1 - h), 2); te += Math.pow(f - F[i], 2);
+    });
+    const n = WEEKS.length;
+    return { beta, tr: Math.sqrt(tr / n), loo: Math.sqrt(loo / n), te: Math.sqrt(te / n + NOISE * NOISE),
+      curve: (w) => { const x = xOf(w); let v = 0, xp = 1; for (let k = 0; k <= d; k++) { v += beta[k] * xp; xp *= x; } return v * ysd + ym; } };
+  }
+
+  // Ломаная, обрезанная по вертикальным границам графика
+  function clipPolyline(pts, lo, hi) {
+    const segs = []; let cur = [];
+    const cut = (a, b, yb) => [a[0] + ((yb - a[1]) / (b[1] - a[1])) * (b[0] - a[0]), yb];
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i], inside = p[1] >= lo && p[1] <= hi;
+      if (i > 0) {
+        const q = pts[i - 1], qIn = q[1] >= lo && q[1] <= hi;
+        if (inside && !qIn) cur.push(cut(q, p, q[1] < lo ? lo : hi));
+        if (!inside && qIn) { cur.push(cut(q, p, p[1] < lo ? lo : hi)); segs.push(cur); cur = []; }
+      }
+      if (inside) cur.push(p);
+    }
+    if (cur.length > 1) segs.push(cur);
+    return segs.filter((s) => s.length > 1);
+  }
+
+  function draw() {
+    const s = Math.pow(10, state.logS);
+    const data = season(state.seed);
+    const y = data.y;
+    const ym = UI.mean(y), ysd = Math.sqrt(y.reduce((acc, v) => acc + (v - ym) * (v - ym), 0) / y.length);
+    const fits = [];
+    for (let d = 0; d <= DMAX; d++) fits.push(fitDegree(d, s, y, ym, ysd));
+    const cur = fits[state.d];
+    const argmin = (key) => fits.reduce((bi, f, i) => (f[key] < fits[bi][key] ? i : bi), 0);
+
+    stats.set("tr", UI.num(cur.tr, 0));
+    stats.set("loo", UI.num(cur.loo, 0));
+    stats.set("te", UI.num(cur.te, 0));
+    stats.set("best", argmin("loo") + " / " + argmin("te"));
+
+    // --- рисунок 1: данные и полином ---
+    chart1.clear();
+    const wf = UI.linspace(17.6, 35.4, 300);
+    chart1.line(wf.map((w) => [w, truth(w)]), { color: "var(--truth)", dash: "6 4", width: 1.6 });
+    if (state.next) chart1.points(WEEKS.map((w, i) => [w, data.next[i]]), { r: 3.5, color: "var(--context)", ring: 0 });
+    clipPolyline(wf.map((w) => [w, cur.curve(w)]), 0, 1250).forEach((seg) => chart1.line(seg, { color: "--series-1", width: 2.5 }));
+    chart1.points(WEEKS.map((w, i) => [w, y[i]]), { r: 4, color: "var(--text-primary)", ring: 0, top: true });
+    chart1.hover((x) => {
+      const w = Math.round(x);
+      if (w < 18 || w > 35) return null;
+      const i = w - 18;
+      return { x: w, html: "<b>неделя " + w + "</b><br>прошлый сезон: " + UI.num(y[i], 0) + "<br>следующий: " + UI.num(data.next[i], 0) +
+        "<br>полином: " + UI.num(cur.curve(w), 0) + "<br>истина: " + UI.num(F[i], 0) };
+    });
+
+    // --- рисунок 2: ошибки по степеням ---
+    chart2.clear();
+    const series = [["tr", "--context"], ["loo", "--series-2"], ["te", "--series-1"]];
+    chart2.vline(state.d, { color: "var(--text-secondary)", dash: "2 3", width: 1 });
+    series.forEach(([key, c]) => {
+      const pts = fits.map((f, d) => [d, Math.min(f[key], YMAX2)]);
+      chart2.line(pts, { color: c, width: 2 });
+      chart2.points(pts, { r: 3.5, color: c, ring: 0 });
+    });
+    fits.forEach((f, d) => { if (f.loo > YMAX2) chart2.text(d, YMAX2, UI.num(f.loo, 0), { anchor: "middle", dy: 16 + (d % 2) * 14, cls: "dlabel" }); });
+    chart2.hover((x) => {
+      const d = Math.round(x);
+      if (d < 0 || d > DMAX) return null;
+      const f = fits[d];
+      return { x: d, html: "<b>степень " + d + "</b><br>обучение: " + UI.num(f.tr, 0) + "<br>LOO: " + UI.num(f.loo, 0) + "<br>новый сезон: " + UI.num(f.te, 0) };
+    });
+  }
+  draw();
+})();
+</script>
+</body>
+</html>

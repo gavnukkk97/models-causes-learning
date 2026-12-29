@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Н10. Глубина и затухание сигнала — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>Н10. Глубина и затухание сигнала</h1>
+  <p class="lead">Стопка слоёв ширины 32 со случайными весами. Сравниваем обычную сеть (каждый слой — ReLU после плотного слоя) и сеть с остаточными связями (каждый блок — x + ветка). Меняйте глубину и масштаб инициализации и смотрите, какой сигнал доходит до выхода и какой градиент — до первого слоя.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div class="controls" id="buttons"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="sig"></div>
+    <div id="legend1"></div>
+  </div>
+
+  <div class="card">
+    <div id="grad"></div>
+    <div id="legend2"></div>
+    <p class="note">Шкала y логарифмическая: деление «10⁻⁴» значит, что размер в 10 000 раз меньше исходного. Размер — корень из среднего квадрата (RMS) по 64 случайным входам и 32 нейронам.</p>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Поставьте k = 1 (σ² = 1/n) и глубину 50. Во сколько раз затух сигнал без связей и со связями?<br>
+      2. Найдите k, при котором сеть без связей не затухает и не взрывается. Насколько узок этот коридор при глубине 50 и при глубине 5?<br>
+      3. Переключите масштаб ветки на «1» при глубине 50. Что происходит с сетью со связями и почему в настоящих сетях ветку делают маленькой или ставят нормализацию?
+    </div>
+    <p class="note" style="margin-top:10px">Веса — нормальные с дисперсией σ² = k / n, где n = 32 — ширина слоя. k = 2 — инициализация He. В сети со связями веса ветки дополнительно умножаются на выбранный масштаб. Обе сети используют одни и те же случайные веса. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "Н10", lesson: "course/tracks/nn/lesson-n10.md" });
+
+  const N = 32, B = 64;
+  const state = { depth: 50, k: 2, branch: "sqrt", seed: 1 };
+
+  const ctl = UI.$("#controls");
+  UI.slider(ctl, { label: "Глубина, слоёв", min: 1, max: 60, step: 1, value: state.depth, onInput: (v) => { state.depth = v; draw(); } });
+  UI.slider(ctl, { label: "Масштаб инициализации k (σ² = k/n)", min: 0.5, max: 4, step: 0.05, value: state.k, format: (v) => UI.num(v, 2) + (Math.abs(v - 2) < 1e-9 ? " (He)" : ""), onInput: (v) => { state.k = v; draw(); } });
+  UI.select(ctl, {
+    label: "Масштаб ветки в сети со связями", value: state.branch,
+    options: [{ value: "sqrt", label: "1/√глубины (ветка маленькая)" }, { value: "one", label: "1 (ветка как обычный слой)" }],
+    onChange: (v) => { state.branch = v; draw(); },
+  });
+  UI.button(UI.$("#buttons"), { label: "Новые случайные веса", primary: true, onClick: () => { state.seed += 1; draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "ps", label: "Без связей: сигнал на выходе / на входе" },
+    { key: "rs", label: "Со связями: сигнал на выходе / на входе" },
+    { key: "pg", label: "Без связей: градиент у 1-го слоя / у последнего" },
+    { key: "rg", label: "Со связями: градиент у 1-го слоя / у последнего" },
+  ]);
+
+  const SUP = { "-": "⁻", "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴", "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹" };
+  const pow10 = (v) => (Math.abs(v) < 1e-9 ? "1" : "10" + String(Math.round(v)).split("").map((c) => SUP[c]).join(""));
+  const ratio = (r) => {
+    if (!isFinite(r) || r <= 0) return "—";
+    if (r >= 0.01 && r < 1000) return "×" + UI.num(r, r < 10 ? 2 : 0);
+    const e = Math.floor(Math.log10(r)), m = r / Math.pow(10, e);
+    return "×" + UI.num(m, 1) + "·" + pow10(e);
+  };
+
+  const mk = (id, title) => UI.chart(UI.$(id), {
+    height: 300, title, margin: { l: 76 },
+    x: { domain: [0, 50], label: "номер слоя" },
+    y: { domain: [-2, 2], format: pow10, label: "RMS, лог. шкала" },
+  });
+  const sigChart = mk("#sig", "Сигнал вперёд: размер после каждого слоя");
+  const gradChart = mk("#grad", "Градиент назад: размер на входе каждого слоя");
+  const leg = [
+    { label: "без связей", color: "var(--series-2)", kind: "line" },
+    { label: "со связями", color: "var(--series-1)", kind: "line" },
+    { label: "исходный размер", color: "var(--context)", kind: "dash" },
+  ];
+  UI.legend(UI.$("#legend1"), leg);
+  UI.legend(UI.$("#legend2"), leg);
+
+  function rms(a) { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * a[i]; return Math.sqrt(s / a.length); }
+
+  // y = x W (x: B×N, W: N×N); транспонированное умножение для обратного прохода
+  function matmul(x, W, out) {
+    out.fill(0);
+    for (let b = 0; b < B; b++) for (let i = 0; i < N; i++) {
+      const xi = x[b * N + i]; if (xi === 0) continue;
+      const row = i * N;
+      for (let j = 0; j < N; j++) out[b * N + j] += xi * W[row + j];
+    }
+    return out;
+  }
+  function matmulT(g, W, out) {          // out = g Wᵀ
+    for (let b = 0; b < B; b++) for (let i = 0; i < N; i++) {
+      let s = 0; const row = i * N;
+      for (let j = 0; j < N; j++) s += g[b * N + j] * W[row + j];
+      out[b * N + i] = s;
+    }
+    return out;
+  }
+
+  function simulate() {
+    const L = state.depth, rng = UI.rng(1000 + state.seed);
+    const sd = Math.sqrt(state.k / N);
+    const Ws = [];
+    for (let l = 0; l < L; l++) { const W = new Float64Array(N * N); for (let i = 0; i < N * N; i++) W[i] = rng.normal(0, sd); Ws.push(W); }
+    const x0 = new Float64Array(B * N); for (let i = 0; i < B * N; i++) x0[i] = rng.normal();
+    const gTop = new Float64Array(B * N); for (let i = 0; i < B * N; i++) gTop[i] = rng.normal();
+    const alpha = state.branch === "sqrt" ? 1 / Math.sqrt(L) : 1;
+    const tmp = new Float64Array(B * N);
+
+    // без связей: h ← ReLU(h W)
+    let h = Float64Array.from(x0); const pSig = [rms(h)], pMasks = [];
+    for (let l = 0; l < L; l++) {
+      const z = matmul(h, Ws[l], new Float64Array(B * N));
+      const mask = new Uint8Array(B * N);
+      for (let i = 0; i < z.length; i++) { if (z[i] > 0) mask[i] = 1; else z[i] = 0; }
+      pMasks.push(mask); h = z; pSig.push(rms(h));
+    }
+    let g = Float64Array.from(gTop); const pGrad = new Array(L + 1); pGrad[L] = rms(g);
+    for (let l = L - 1; l >= 0; l--) {
+      for (let i = 0; i < g.length; i++) if (!pMasks[l][i]) g[i] = 0;
+      g = matmulT(g, Ws[l], new Float64Array(B * N)); pGrad[l] = rms(g);
+    }
+
+    // со связями: h ← h + α · ReLU(h) W
+    h = Float64Array.from(x0); const rSig = [rms(h)], rIn = [];
+    for (let l = 0; l < L; l++) {
+      rIn.push(Float64Array.from(h));
+      const a = new Float64Array(B * N); for (let i = 0; i < a.length; i++) a[i] = h[i] > 0 ? h[i] : 0;
+      matmul(a, Ws[l], tmp);
+      for (let i = 0; i < h.length; i++) h[i] += alpha * tmp[i];
+      rSig.push(rms(h));
+    }
+    g = Float64Array.from(gTop); const rGrad = new Array(L + 1); rGrad[L] = rms(g);
+    for (let l = L - 1; l >= 0; l--) {
+      matmulT(g, Ws[l], tmp);                     // градиент через ветку
+      const hin = rIn[l];
+      for (let i = 0; i < g.length; i++) g[i] += hin[i] > 0 ? alpha * tmp[i] : 0;   // + прямой провод
+      rGrad[l] = rms(g);
+    }
+    return { pSig, pGrad, rSig, rGrad };
+  }
+
+  function plot(chart, pv, rv, label) {
+    const L = state.depth;
+    const lp = pv.map((v) => Math.log10(Math.max(v / pv[label === "sig" ? 0 : L], 1e-300)));
+    const lr = rv.map((v) => Math.log10(Math.max(v / rv[label === "sig" ? 0 : L], 1e-300)));
+    const all = lp.concat(lr).filter(isFinite);
+    let lo = Math.min(-1, Math.floor(Math.min.apply(null, all))), hi = Math.max(1, Math.ceil(Math.max.apply(null, all)));
+    lo = Math.max(lo, -40); hi = Math.min(hi, 40);
+    const span = hi - lo, step = span > 24 ? 6 : span > 12 ? 4 : span > 6 ? 2 : 1;
+    const ticks = []; for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) ticks.push(v);
+    chart.setX([0, Math.max(L, 1)]);
+    chart.setY([lo, hi]);
+    chart.y.ticks = ticks;
+    chart.clear();
+    chart.hline(0, { color: "var(--context)", dash: "5 4", width: 1.2 });
+    const xs = lp.map((_, i) => i);
+    chart.line(xs.map((i) => [i, Math.min(Math.max(lp[i], lo), hi)]), { color: "--series-2", width: 2.4 });
+    chart.line(xs.map((i) => [i, Math.min(Math.max(lr[i], lo), hi)]), { color: "--series-1", width: 2.4 });
+    chart.hover((x) => {
+      const i = Math.round(x); if (i < 0 || i > L) return null;
+      const name = label === "sig" ? "сигнал" : "градиент";
+      return { x: i, html: "<b>слой " + i + "</b><br>" + name + " без связей: " + ratio(Math.pow(10, lp[i])) + "<br>" + name + " со связями: " + ratio(Math.pow(10, lr[i])) };
+    });
+  }
+
+  function draw() {
+    const r = simulate(), L = state.depth;
+    stats.set("ps", ratio(r.pSig[L] / r.pSig[0]));
+    stats.set("rs", ratio(r.rSig[L] / r.rSig[0]));
+    stats.set("pg", ratio(r.pGrad[0] / r.pGrad[L]));
+    stats.set("rg", ratio(r.rGrad[0] / r.rGrad[L]));
+    plot(sigChart, r.pSig, r.rSig, "sig");
+    plot(gradChart, r.pGrad, r.rGrad, "grad");
+  }
+  draw();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>К4. Сегменты: k-средних и смеси — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+<style>
+  .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>К4. Шаги k-средних</h1>
+  <p class="lead">Каждая точка — клиент: как рано бронирует и на сколько ночей ездит. Алгоритм ставит центры наугад, раздаёт клиентов ближайшим центрам и двигает центры. Делайте по шагу и следите, где он остановится, — и есть ли вообще что искать.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div class="controls" id="buttons"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div class="pair">
+      <div id="cloud"></div>
+      <div id="elbow"></div>
+    </div>
+    <div id="legend"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Данные «три типа», k = 3. Нажимайте «Шаг» и следите за центрами и суммой квадратов. Потом несколько раз нажмите «Новый старт» и «До конца»: всегда ли получаются одни и те же группы?<br>
+      2. Переключите данные на «облако без сегментов». Группы выглядят аккуратно? Сравните силуэт и кривую суммы квадратов с «тремя типами»: можно ли по ним понять, что сегментов нет?<br>
+      3. Выберите «вытянутые группы» и k = 2. Где алгоритм провёл границу? Включите «Показать скрытый тип» и сравните.
+    </div>
+    <p class="note" style="margin-top:10px">Оба признака прологарифмированы и приведены к одному масштабу. Облако без сегментов — одно нормальное распределение с теми же средними, разбросами и связью, что у «трёх типов». Сумма квадратов — на одного клиента. В жизни скрытый тип не виден. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "К4", lesson: "course/tracks/tabular/lesson-k4.md" });
+
+  const N = 420, KMAX = 5, STARTS = 20;
+  const COLORS = ["--series-1", "--series-2", "--series-3", "--series-4", "--context"];
+
+  // ---------- данные ----------
+  // Группа: доля, центр, разбросы вдоль главных осей и угол наклона
+  const TYPES3 = [
+    { w: 0.22, m: [-1.45, -1.0], s: [0.40, 0.36], a: 0 },
+    { w: 0.28, m: [-0.42, -0.8], s: [0.36, 0.34], a: 0 },
+    { w: 0.50, m: [0.88, 0.86], s: [0.72, 0.42], a: Math.PI / 4 },
+  ];
+  const LONG = [
+    { w: 0.5, m: [-0.42, 0.42], s: [0.95, 0.17], a: Math.PI / 4 },
+    { w: 0.5, m: [0.42, -0.42], s: [0.95, 0.17], a: Math.PI / 4 },
+  ];
+  function sample(groups, seed) {
+    const r = UI.rng(seed), X = [], T = [];
+    groups.forEach((g, j) => {
+      const n = Math.round(g.w * N);
+      for (let i = 0; i < n; i++) {
+        const u = g.s[0] * r.normal(), v = g.s[1] * r.normal();
+        X.push([g.m[0] + u * Math.cos(g.a) - v * Math.sin(g.a), g.m[1] + u * Math.sin(g.a) + v * Math.cos(g.a)]);
+        T.push(j);
+      }
+    });
+    return { X, T, groups };
+  }
+  function oneCloud(d, seed) {
+    const mx = UI.mean(d.X.map((p) => p[0])), my = UI.mean(d.X.map((p) => p[1]));
+    const sxx = UI.mean(d.X.map((p) => (p[0] - mx) ** 2)), syy = UI.mean(d.X.map((p) => (p[1] - my) ** 2));
+    const sxy = UI.mean(d.X.map((p) => (p[0] - mx) * (p[1] - my)));
+    const a = 0.5 * Math.atan2(2 * sxy, sxx - syy), q = Math.hypot((sxx - syy) / 2, sxy), h = (sxx + syy) / 2;
+    return sample([{ w: 1, m: [mx, my], s: [Math.sqrt(h + q), Math.sqrt(h - q)], a }], seed);
+  }
+  const types = sample(TYPES3, 4);
+  const DATA = {
+    types: Object.assign({ label: "три типа" }, types),
+    cloud: Object.assign({ label: "облако без сегментов" }, oneCloud(types, 9)),
+    long: Object.assign({ label: "вытянутые группы" }, sample(LONG, 6)),
+  };
+
+  // ---------- k-средних ----------
+  function assign(X, C) {
+    let sse = 0;
+    const L = X.map((p) => {
+      let b = 0, bd = Infinity;
+      for (let j = 0; j < C.length; j++) { const d = (p[0] - C[j][0]) ** 2 + (p[1] - C[j][1]) ** 2; if (d < bd) { bd = d; b = j; } }
+      sse += bd;
+      return b;
+    });
+    return { L, sse: sse / X.length };
+  }
+  function update(X, L, C) {
+    const s = C.map(() => [0, 0, 0]);
+    X.forEach((p, i) => { const q = s[L[i]]; q[0] += p[0]; q[1] += p[1]; q[2]++; });
+    return s.map((q, j) => (q[2] ? [q[0] / q[2], q[1] / q[2]] : C[j]));
+  }
+  function start(X, k, r) {
+    const used = new Set();
+    while (used.size < k) used.add(r.int(0, X.length - 1));
+    return Array.from(used).map((i) => X[i].slice()).sort((a, b) => a[0] - b[0]);
+  }
+  const moved = (A, B) => A.some((c, j) => Math.hypot(c[0] - B[j][0], c[1] - B[j][1]) > 1e-9);
+  function run(X, C) {
+    for (let it = 0; it < 200; it++) {
+      const a = assign(X, C), D = update(X, a.L, C);
+      if (!moved(C, D)) return { C, L: a.L, sse: a.sse };
+      C = D;
+    }
+    return Object.assign({ C }, assign(X, C));
+  }
+  // Лучшая сумма из 20 стартов для каждого k
+  Object.keys(DATA).forEach((key) => {
+    const X = DATA[key].X, r = UI.rng(77);
+    DATA[key].best = UI.linspace(1, KMAX, KMAX).map((k) => {
+      let m = Infinity;
+      for (let s = 0; s < STARTS; s++) m = Math.min(m, run(X, start(X, k, r)).sse);
+      return [k, m];
+    });
+  });
+
+  // Силуэт: средний по всем клиентам
+  function silhouette(X, L, k) {
+    if (k < 2) return NaN;
+    const n = X.length, size = new Array(k).fill(0);
+    L.forEach((j) => size[j]++);
+    let total = 0;
+    for (let i = 0; i < n; i++) {
+      const d = new Array(k).fill(0);
+      for (let q = 0; q < n; q++) d[L[q]] += Math.hypot(X[i][0] - X[q][0], X[i][1] - X[q][1]);
+      if (size[L[i]] < 2) continue;
+      const a = d[L[i]] / (size[L[i]] - 1);
+      let b = Infinity;
+      for (let j = 0; j < k; j++) if (j !== L[i] && size[j]) b = Math.min(b, d[j] / size[j]);
+      total += (b - a) / Math.max(a, b);
+    }
+    return total / n;
+  }
+  // Доля клиентов, попавших в свой тип, при лучшем сопоставлении групп и типов
+  function match(L, T, k, t) {
+    const M = Array.from({ length: t }, () => new Array(k).fill(0));
+    L.forEach((j, i) => M[T[i]][j]++);
+    const go = (row, used) => {
+      if (row === t) return 0;
+      let best = go(row + 1, used);
+      for (let j = 0; j < k; j++) if (!(used & (1 << j))) best = Math.max(best, M[row][j] + go(row + 1, used | (1 << j)));
+      return best;
+    };
+    return go(0, 0) / L.length;
+  }
+
+  // ---------- состояние ----------
+  const state = { data: "types", k: 3, seed: 1, truth: false };
+  let C, trail, step, done, now;
+  function restart() {
+    const X = DATA[state.data].X;
+    C = start(X, state.k, UI.rng(1000 + state.seed));
+    trail = C.map((c) => [c]);
+    step = 0; done = false;
+    now = assign(X, C);
+    draw();
+  }
+  function advance() {
+    if (done) return;
+    const X = DATA[state.data].X, D = update(X, now.L, C);
+    if (!moved(C, D)) { done = true; return; }
+    C = D; step++;
+    C.forEach((c, j) => trail[j].push(c));
+    now = assign(X, C);
+    if (!moved(C, update(X, now.L, C))) done = true;
+  }
+
+  // ---------- элементы управления ----------
+  const ctl = UI.$("#controls"), btn = UI.$("#buttons");
+  UI.select(ctl, { label: "Данные", value: state.data, options: Object.keys(DATA).map((k) => ({ value: k, label: DATA[k].label })), onChange: (v) => { state.data = v; restart(); } });
+  UI.slider(ctl, { label: "Число групп k", min: 1, max: KMAX, step: 1, value: state.k, onInput: (v) => { state.k = v; restart(); } });
+  UI.check(ctl, { label: "Показать скрытый тип", checked: state.truth, onChange: (v) => { state.truth = v; draw(); } });
+  UI.button(btn, { label: "Шаг", primary: true, onClick: () => { advance(); draw(); } });
+  UI.button(btn, { label: "До конца", onClick: () => { for (let i = 0; i < 200 && !done; i++) advance(); draw(); } });
+  UI.button(btn, { label: "Новый старт", onClick: () => { state.seed++; restart(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "step", label: "Шаг" },
+    { key: "sse", label: "Сумма квадратов" },
+    { key: "best", label: "Лучшая из 20 стартов" },
+    { key: "sil", label: "Силуэт" },
+    { key: "match", label: "Попали в свой тип" },
+  ]);
+
+  const cloud = UI.chart(UI.$("#cloud"), {
+    width: 540, height: 470, title: "Клиенты и центры групп",
+    x: { domain: [-3, 3], label: "глубина брони, логарифм, в разбросах" },
+    y: { domain: [-2.59, 2.59], label: "ночей в поездке, логарифм, в разбросах" },
+  });
+  const elbow = UI.chart(UI.$("#elbow"), {
+    width: 540, height: 470, title: "Сумма квадратов при разном числе групп",
+    x: { domain: [0.7, KMAX + 0.3], label: "число групп k", ticks: [1, 2, 3, 4, 5] },
+    y: { domain: [0, 2.2], label: "сумма квадратов на клиента" },
+  });
+  UI.legend(UI.$("#legend"), [
+    { label: "эти данные, лучший из 20 стартов", color: "var(--series-1)", kind: "line" },
+    { label: "облако без сегментов", color: "var(--context)", kind: "line" },
+    { label: "ваше деление сейчас", color: "var(--truth)", kind: "dot" },
+    { label: "скрытый тип: 90% его клиентов", color: "var(--truth)", kind: "dash" },
+  ]);
+
+  function ellipse(g) {
+    const R = 2.146;
+    return UI.linspace(0, 2 * Math.PI, 61).map((t) => {
+      const u = R * g.s[0] * Math.cos(t), v = R * g.s[1] * Math.sin(t);
+      return [g.m[0] + u * Math.cos(g.a) - v * Math.sin(g.a), g.m[1] + u * Math.sin(g.a) + v * Math.cos(g.a)];
+    });
+  }
+
+  function draw() {
+    const d = DATA[state.data], k = state.k;
+    // Цвет группы — по месту центра слева направо, чтобы одинаковые деления выглядели одинаково
+    const order = C.map((c, j) => j).sort((a, b) => C[a][0] - C[b][0]), rank = [];
+    order.forEach((j, i) => { rank[j] = i; });
+    const color = (j) => COLORS[rank[j]];
+
+    cloud.clear();
+    cloud.points(d.X.map((p, i) => [p[0], p[1], color(now.L[i])]), { r: 3.2, opacity: 0.6, ring: 0 });
+    if (state.truth) d.groups.forEach((g) => cloud.line(ellipse(g), { color: "--truth", dash: "6 4", width: 1.8, top: true }));
+    trail.forEach((t, j) => { if (t.length > 1) cloud.line(t, { color: "--truth", width: 1.4, opacity: 0.6, top: true }); });
+    C.forEach((c, j) => {
+      cloud.points([[c[0], c[1], color(j)]], { r: 11, ring: 2.5, stroke: "var(--truth)", top: true });
+      cloud.text(c[0], c[1], String(rank[j] + 1), { anchor: "middle", dy: 4.5, weight: 700 });
+    });
+
+    elbow.clear();
+    if (state.data !== "cloud") {
+      elbow.line(DATA.cloud.best, { color: "--context", width: 2 });
+      elbow.points(DATA.cloud.best, { color: "--context", r: 4 });
+    }
+    const own = state.data === "cloud" ? "--context" : "--series-1";
+    elbow.line(d.best, { color: own, width: 2.4 });
+    elbow.points(d.best, { color: own, r: 5 });
+    elbow.points([[k, Math.min(2.2, now.sse)]], { color: "--truth", r: 6, top: true });
+    elbow.hover((x) => {
+      const p = UI.nearest(d.best, x), q = DATA.cloud.best[p[0] - 1];
+      return { x: p[0], html: "<b>k = " + p[0] + "</b><br>" + d.label + ": " + UI.num(p[1], 2) + (state.data === "cloud" ? "" : "<br>облако без сегментов: " + UI.num(q[1], 2)) };
+    });
+
+    const s = silhouette(d.X, now.L, k);
+    stats.set("step", step + (done ? " (стоп)" : ""));
+    stats.set("sse", UI.num(now.sse, 2));
+    stats.set("best", UI.num(d.best[k - 1][1], 2));
+    stats.set("sil", isFinite(s) ? UI.num(s, 2) : "—");
+    stats.set("match", state.data === "cloud" ? "типов нет" : UI.pct(match(now.L, d.T, k, d.groups.length), 0));
+  }
+
+  restart();
+})();
+</script>
+</body>
+</html>

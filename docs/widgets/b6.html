@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Б6. Цепь бродит по апостериору — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+<style>
+  .row { display: flex; flex-wrap: wrap; gap: 14px; }
+  .row > .card { flex: 1 1 380px; min-width: 0; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Б6. Цепь бродит по апостериору</h1>
+  <p class="lead">Алгоритм Метрополиса делает шаги по двумерному апостериору: предлагает соседнюю точку и принимает её с вероятностью min(1, p′/p). Меняйте размер шага и форму апостериора, сравнивайте с гамильтоновым Монте-Карло и следите за долей принятых шагов и эффективным размером выборки.</p>
+
+  <div class="card">
+    <div class="controls" id="buttons"></div>
+    <div class="controls" id="controls"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="row">
+    <div class="card">
+      <div id="space"></div>
+      <div id="legend"></div>
+    </div>
+    <div class="card">
+      <div id="trace"></div>
+      <p class="note">Трейс первого параметра по итерациям. Хорошая цепь — «мохнатая гусеница» вокруг истинного среднего; плохая — медленные волны или горизонтальные ступеньки (шаг отклонён, цепь стоит).</p>
+    </div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Выберите «вытянутый» апостериор и шаг 0,1, сделайте 1 000 шагов. Какие доля принятых и ESS? Повторите с шагом 2.<br>
+      2. Подберите шаг, при котором ESS на 1 000 шагов максимален, для «круглого» и для «вытянутого» апостериора. Почему лучший шаг разный?<br>
+      3. На «банане» переключитесь на HMC и сравните ESS и то, как цепь проходит изгиб, с Метрополисом.
+    </div>
+    <p class="note" style="margin-top:10px">Апостериоры заданы формулами, их истинные средние равны нулю. ESS считается по автокорреляциям всей цепи, включая начальный отрезок от старта. В HMC дивергенцией считается траектория, на которой ошибка энергии превысила 1 000: попробуйте на «банане» ε = 0,3 — дивергенции появляются на кончиках, где кривизна апостериора резко растёт. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "Б6", lesson: "course/tracks/bayes/lesson-b6.md" });
+
+  /* ---------- три апостериора: log p, градиент, контуры, область просмотра ---------- */
+  const RHO = 0.95, S1 = 1.3, S2 = 0.4, K = 0.4;
+  const SHAPES = {
+    round: {
+      label: "круглый", start: [2.6, 2.6], y: [-3.6, 3.6], sd1: 1,
+      lp: (x) => -0.5 * (x[0] * x[0] + x[1] * x[1]),
+      grad: (x) => [-x[0], -x[1]],
+      contour: (r, t) => [r * Math.cos(t), r * Math.sin(t)],
+    },
+    long: {
+      label: "вытянутый (корреляция 0,95)", start: [2.6, -2.6], y: [-3.6, 3.6], sd1: 1,
+      lp: (x) => -0.5 * (x[0] * x[0] - 2 * RHO * x[0] * x[1] + x[1] * x[1]) / (1 - RHO * RHO),
+      grad: (x) => [-(x[0] - RHO * x[1]) / (1 - RHO * RHO), -(x[1] - RHO * x[0]) / (1 - RHO * RHO)],
+      contour: (r, t) => { const u = r * Math.cos(t), v = r * Math.sin(t); return [u, RHO * u + Math.sqrt(1 - RHO * RHO) * v]; },
+    },
+    banana: {
+      label: "банан", start: [-2.4, 0.8], y: [-2.4, 6.6], sd1: S1,
+      lp: (x) => { const u = x[0] / S1, w = (x[1] - K * (x[0] * x[0] - S1 * S1)) / S2; return -0.5 * (u * u + w * w); },
+      grad: (x) => { const w = (x[1] - K * (x[0] * x[0] - S1 * S1)) / S2; return [-x[0] / (S1 * S1) + (2 * K * x[0] * w) / S2, -w / S2]; },
+      contour: (r, t) => { const x1 = S1 * r * Math.cos(t); return [x1, S2 * r * Math.sin(t) + K * (x1 * x1 - S1 * S1)]; },
+    },
+  };
+  const LEVELS = [0.5, 0.89, 0.99].map((q) => Math.sqrt(-2 * Math.log(1 - q)));
+  const MAX_STEPS = 20000;
+
+  const state = { shape: "long", algo: "metropolis", step: 0.5, L: 20, running: false };
+  let rng, chain, accepted, divergent, current, lpCur, last;
+
+  /* ---------- элементы управления ---------- */
+  const btns = UI.$("#buttons");
+  UI.button(btns, { label: "+1 шаг", primary: true, onClick: () => run(1) });
+  UI.button(btns, { label: "+10", onClick: () => run(10) });
+  UI.button(btns, { label: "+100", onClick: () => run(100) });
+  UI.button(btns, { label: "+1 000", onClick: () => run(1000) });
+  const autoBtn = UI.button(btns, { label: "▶ Авто", onClick: () => toggleAuto() });
+  UI.button(btns, { label: "Сброс", onClick: () => { stopAuto(); reset(); draw(); } });
+
+  const ctl = UI.$("#controls");
+  UI.select(ctl, {
+    label: "Апостериор", value: state.shape,
+    options: Object.keys(SHAPES).map((k) => ({ value: k, label: SHAPES[k].label })),
+    onChange: (v) => { state.shape = v; stopAuto(); reset(); setView(); draw(); },
+  });
+  UI.select(ctl, {
+    label: "Алгоритм", value: state.algo,
+    options: [{ value: "metropolis", label: "Метрополис" }, { value: "hmc", label: "гамильтонов Монте-Карло (HMC)" }],
+    onChange: (v) => {
+      state.algo = v; lSlider.input.disabled = v !== "hmc";
+      state.step = v === "hmc" ? 0.15 : 0.5; stepSlider.set(state.step);   // свой разумный шаг для каждого алгоритма
+      stopAuto(); reset(); draw();
+    },
+  });
+  const stepSlider = UI.slider(ctl, { label: "Шаг (для HMC — ε)", min: 0.02, max: 3, step: 0.01, value: state.step, format: (v) => UI.num(v, 2), onInput: (v) => { state.step = v; stopAuto(); reset(); draw(); } });
+  const lSlider = UI.slider(ctl, { label: "HMC: шагов «чехарды» L", min: 2, max: 50, step: 1, value: state.L, onInput: (v) => { state.L = v; stopAuto(); reset(); draw(); } });
+  lSlider.input.disabled = true;
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "n", label: "Шагов" },
+    { key: "acc", label: "Доля принятых" },
+    { key: "ess", label: "ESS по x₁" },
+    { key: "mean", label: "Среднее x₁ (истина 0)" },
+    { key: "div", label: "Дивергенций (HMC)" },
+  ]);
+
+  const space = UI.chart(UI.$("#space"), {
+    width: 520, height: 480, title: "Апостериор и путь цепи",
+    x: { domain: [-4, 4], label: "x₁" }, y: { domain: [-3.6, 3.6], label: "x₂" },
+  });
+  UI.legend(UI.$("#legend"), [
+    { label: "контуры 50%, 89%, 99%", color: "var(--context)", kind: "line" },
+    { label: "путь цепи", color: "var(--series-1)", kind: "line" },
+    { label: "последнее отклонённое предложение", color: "var(--series-2)", kind: "dash" },
+  ]);
+  const trace = UI.chart(UI.$("#trace"), {
+    width: 520, height: 480, title: "Трейс x₁",
+    x: { domain: [0, 100], label: "итерация" }, y: { domain: [-4, 4], label: "x₁" },
+  });
+
+  /* Равный масштаб осей на плоскости параметров */
+  function setView() {
+    const sh = SHAPES[state.shape];
+    const w = space.W - space.m.l - space.m.r, h = space.H - space.m.t - space.m.b;
+    const half = ((sh.y[1] - sh.y[0]) * w) / h / 2;
+    space.setX([-half, half]);
+    space.setY(sh.y);
+    const ext = sh.sd1 * 3.6;
+    trace.setY([-ext, ext]);
+  }
+
+  /* ---------- сэмплеры ---------- */
+  function reset() {
+    rng = UI.rng(11);
+    const sh = SHAPES[state.shape];
+    current = sh.start.slice();
+    lpCur = sh.lp(current);
+    chain = [current.slice()];
+    accepted = 0; divergent = 0; last = null;
+  }
+
+  function stepMetropolis(sh) {
+    const prop = [current[0] + state.step * rng.normal(), current[1] + state.step * rng.normal()];
+    const lpProp = sh.lp(prop);
+    const ok = Math.log(rng.uniform()) < lpProp - lpCur;
+    last = { kind: "met", from: current.slice(), prop, ok };
+    if (ok) { current = prop; lpCur = lpProp; accepted++; }
+  }
+
+  function stepHMC(sh) {
+    let x = current.slice();
+    const v0 = [rng.normal(), rng.normal()];
+    let v = v0.slice();
+    const h0 = -lpCur + 0.5 * (v0[0] * v0[0] + v0[1] * v0[1]);
+    const path = [x.slice()];
+    let g = sh.grad(x), bad = false;
+    for (let i = 0; i < state.L; i++) {
+      v = [v[0] + 0.5 * state.step * g[0], v[1] + 0.5 * state.step * g[1]];
+      x = [x[0] + state.step * v[0], x[1] + state.step * v[1]];
+      g = sh.grad(x);
+      v = [v[0] + 0.5 * state.step * g[0], v[1] + 0.5 * state.step * g[1]];
+      path.push(x.slice());
+      if (!isFinite(x[0]) || !isFinite(x[1]) || Math.abs(x[0]) > 1e6 || Math.abs(x[1]) > 1e6) { bad = true; break; }
+    }
+    const lpNew = bad ? -Infinity : sh.lp(x);
+    const h1 = bad ? Infinity : -lpNew + 0.5 * (v[0] * v[0] + v[1] * v[1]);
+    const div = !isFinite(h1) || h1 - h0 > 1000;
+    const ok = !div && Math.log(rng.uniform()) < h0 - h1;
+    last = { kind: "hmc", path, ok, div };
+    if (div) divergent++;
+    if (ok) { current = x; lpCur = lpNew; accepted++; }
+  }
+
+  function run(n) {
+    const sh = SHAPES[state.shape];
+    for (let i = 0; i < n && chain.length <= MAX_STEPS; i++) {
+      if (state.algo === "hmc") stepHMC(sh); else stepMetropolis(sh);
+      chain.push(current.slice());
+    }
+    if (chain.length > MAX_STEPS) stopAuto();
+    draw();
+  }
+
+  /* ---------- авто-режим ---------- */
+  let raf = null;
+  function loop() { run(state.algo === "hmc" ? 1 : 3); if (state.running) raf = requestAnimationFrame(loop); }
+  function toggleAuto() { if (state.running) stopAuto(); else { state.running = true; autoBtn.textContent = "⏸ Пауза"; loop(); } }
+  function stopAuto() { state.running = false; autoBtn.textContent = "▶ Авто"; if (raf) cancelAnimationFrame(raf); raf = null; }
+
+  /* ---------- ESS по автокорреляциям (сумма до первой отрицательной) ---------- */
+  function ess(xs) {
+    const n = xs.length;
+    if (n < 20) return NaN;
+    const m = UI.mean(xs);
+    const d = xs.map((v) => v - m);
+    let c0 = 0; for (let i = 0; i < n; i++) c0 += d[i] * d[i];
+    if (c0 === 0) return 1;
+    let s = 0;
+    const maxLag = Math.min(n - 1, 2000);
+    for (let k = 1; k <= maxLag; k++) {
+      let c = 0; for (let i = 0; i + k < n; i++) c += d[i] * d[i + k];
+      const rho = c / c0;
+      if (rho < 0) break;
+      s += rho;
+    }
+    return Math.min(n - 1, n / (1 + 2 * s));
+  }
+
+  /* ---------- рисование ---------- */
+  function draw() {
+    const sh = SHAPES[state.shape];
+    const n = chain.length - 1;
+    const xs = chain.map((p) => p[0]);
+
+    stats.set("n", UI.num(n));
+    stats.set("acc", n ? UI.pct(accepted / n, 0) : "—");
+    stats.set("ess", n >= 20 ? UI.num(ess(xs), 0) : "—");
+    stats.set("mean", n ? UI.num(UI.mean(xs), 2) : "—");
+    stats.set("div", state.algo === "hmc" ? UI.num(divergent) : "—");
+
+    /* Плоскость параметров */
+    space.clear();
+    const ts = UI.linspace(0, 2 * Math.PI, 160);
+    LEVELS.forEach((r) => space.line(ts.map((t) => sh.contour(r, t)), { color: "--context", width: 1.3 }));
+    const recent = chain.slice(-400);
+    const dots = chain.length > 2500 ? chain.slice(-2500) : chain;
+    space.points(dots.map((p) => [p[0], p[1]]), { r: 2, color: "--series-1", opacity: 0.35, ring: 0 });
+    if (recent.length > 1) space.line(recent, { color: "--series-1", width: 1.2, opacity: 0.75 });
+    if (last && last.kind === "met" && !last.ok) {
+      space.line([last.from, last.prop], { color: "--series-2", width: 1.2, dash: "4 3", top: true });
+      space.text(last.prop[0], last.prop[1], "×", { anchor: "middle", dy: 5, color: "--series-2", weight: 700 });
+    }
+    if (last && last.kind === "hmc") {
+      const pts = last.path.filter((p) => Math.abs(p[0]) < 50 && Math.abs(p[1]) < 50);
+      if (pts.length > 1) space.line(pts, { color: last.ok ? "--series-1" : "--series-2", width: 1.6, dash: "5 3", top: true });
+    }
+    space.points([[current[0], current[1]]], { r: 6, color: "--series-2", top: true });
+    space.hover((x) => {
+      if (n < 1) return null;
+      let below = 0; for (let i = 0; i < xs.length; i++) if (xs[i] < x) below++;
+      const truth = UI.normalCdf(x, 0, sh.sd1);
+      return { x, html: "<b>x₁ = " + UI.num(x, 2) + "</b><br>доля выборок с x₁ левее: " + UI.pct(below / xs.length, 0) + "<br>истинная доля: " + UI.pct(truth, 0) };
+    });
+
+    /* Трейс */
+    trace.setX([0, Math.max(100, n)]);
+    trace.clear();
+    const stride = Math.max(1, Math.floor(chain.length / 1500));
+    const tpts = [];
+    for (let i = 0; i < chain.length; i += stride) tpts.push([i, chain[i][0]]);
+    trace.hline(0, { color: "var(--truth)", dash: "3 4", width: 1.2, label: "истинное среднее" });
+    if (tpts.length > 1) trace.line(tpts, { color: "--series-1", width: 1.1 });
+    trace.hover((x) => {
+      const i = Math.round(x);
+      if (i < 0 || i >= chain.length) return null;
+      return { x: i, html: "<b>итерация " + UI.num(i) + "</b><br>x₁ = " + UI.num(chain[i][0], 2) + "<br>x₂ = " + UI.num(chain[i][1], 2) };
+    });
+  }
+
+  reset();
+  setView();
+  draw();
+})();
+</script>
+</body>
+</html>

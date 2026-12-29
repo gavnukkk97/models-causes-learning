@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>П7. g-формула и IPW на одних данных — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>П7. g-формула и IPW на одних данных</h1>
+  <p class="lead">20 000 пользователей «Чемодана»: кэшбэк чаще подключают активные, а у тех, кто активнее с запасом, его подключение ещё и скачком растёт — им показывали баннер. Повторная бронь тоже зависит от активности, причём нелинейно. Включайте и выключайте «правильность» модели исхода и модели пропенсити и смотрите, какие оценки уходят от истины.</p>
+
+  <div class="card">
+    <div class="controls" id="c1"></div>
+    <div class="controls" id="c2"></div>
+    <div id="stats"></div>
+    <div id="stats2"></div>
+  </div>
+
+  <div class="card">
+    <div id="forest"></div>
+    <div id="legend1"></div>
+    <p class="note">Крупные точки — оценки эффекта на текущей выборке, бледные — на прошлых выборках с теми же настройками (нажимайте «новая выборка»). Синий — метод с верной моделью (у AIPW — хотя бы с одной верной), оранжевый — с неверной. Пунктир — истинный эффект «всем против никому».</p>
+  </div>
+
+  <div class="card">
+    <div id="ps"></div>
+    <div id="legend2"></div>
+    <p class="note">Оценённая пропенсити — по выбранной модели пропенсити. Если у не подключивших почти нет людей с высокой пропенсити, их веса огромны, и IPW держится на единицах.</p>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Снимите галочку «модель исхода учитывает нелинейность»: g-формула уходит от истины, а IPW остаётся на месте. Верните её и снимите галочку у модели пропенсити.<br>
+      2. Снимите обе галочки: AIPW тоже ошибается. Поставьте нелинейность исхода на 0 — какая из упрощённых моделей становится верной?<br>
+      3. Поднимите силу конфаундинга до максимума и посмотрите на перекрытие пропенсити и максимальный вес. Несколько раз нажмите «новая выборка»: какой метод скачет сильнее?
+    </div>
+    <p class="note" style="margin-top:10px">Модель мира: активность ~ N(0, 1), доля постоянных 35%; logit P(подключит) = −1,6 + сила·(0,7·активность + 0,3·постоянный) + скачок·[активность > 1]; logit P(бронь) = −1,6 + 0,5·постоянный + 0,9·активность − нелинейность·активность² + 0,4·кэшбэк. Упрощённая модель исхода — без квадрата активности, упрощённая пропенсити — без скачка. Модели обучаются логистической регрессией прямо в браузере. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "П7", lesson: "course/tracks/causal/lesson-c7.md" });
+
+  const N = 20000, TAU = 0.4, P_REG = 0.35;
+  const state = { q: 0.35, jump: 1.5, conf: 1, okY: true, okA: true, seed: 1 };
+  let history = [];
+
+  const c1 = UI.$("#c1"), c2 = UI.$("#c2");
+  const changed = () => { history = []; draw(); };
+  UI.slider(c1, { label: "Нелинейность исхода по активности", min: 0, max: 0.8, step: 0.05, value: state.q, format: (v) => UI.num(v, 2), onInput: (v) => { state.q = v; changed(); } });
+  UI.slider(c1, { label: "Скачок подключения у баннера", min: 0, max: 3, step: 0.1, value: state.jump, format: (v) => UI.num(v, 1), onInput: (v) => { state.jump = v; changed(); } });
+  UI.slider(c1, { label: "Сила конфаундинга", min: 0, max: 2, step: 0.1, value: state.conf, format: (v) => UI.num(v, 1), onInput: (v) => { state.conf = v; changed(); } });
+  UI.check(c2, { label: "модель исхода учитывает нелинейность (квадрат активности)", checked: state.okY, onChange: (v) => { state.okY = v; changed(); } });
+  UI.check(c2, { label: "модель пропенсити учитывает скачок у баннера", checked: state.okA, onChange: (v) => { state.okA = v; changed(); } });
+  UI.button(c2, { label: "Новая выборка", primary: true, onClick: () => { if (last) history.push(last); if (history.length > 40) history.shift(); state.seed += 1; draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "truth", label: "Истинный эффект" },
+    { key: "naive", label: "Наивное сравнение" },
+    { key: "g", label: "g-формула" },
+    { key: "ipw", label: "IPW" },
+    { key: "aipw", label: "AIPW" },
+  ]);
+  const stats2 = UI.stats(UI.$("#stats2"), [
+    { key: "share", label: "Подключили кэшбэк" },
+    { key: "wmax", label: "Макс. стабилизированный вес" },
+    { key: "ess", label: "Эффективный размер выборки" },
+  ]);
+
+  const forest = UI.chart(UI.$("#forest"), {
+    height: 280, title: "Эффект кэшбэка на повторную бронь: истина и четыре оценки", margin: { l: 150 },
+    x: { domain: [0, 25], label: "эффект, п.п." }, y: { domain: [0.4, 4.6], hide: true },
+  });
+  UI.legend(UI.$("#legend1"), [
+    { label: "верная модель", color: "var(--series-1)", kind: "dot" },
+    { label: "неверная модель", color: "var(--series-2)", kind: "dot" },
+    { label: "наивное сравнение", color: "var(--context)", kind: "dot" },
+    { label: "истина", color: "var(--truth)", kind: "dash" },
+  ]);
+  const ps = UI.chart(UI.$("#ps"), {
+    height: 260, title: "Перекрытие: оценённая пропенсити у подключивших и нет",
+    x: { domain: [0, 1], label: "оценённая вероятность подключить кэшбэк", format: (v) => UI.num(v, 1) },
+    y: { domain: [0, 10], label: "доля, %", format: (v) => UI.num(v, 0) },
+  });
+  UI.legend(UI.$("#legend2"), [
+    { label: "не подключили", color: "var(--context)", kind: "area" },
+    { label: "подключили", color: "var(--series-1)", kind: "area" },
+  ]);
+
+  // ---- данные: общие случайные числа для одного seed ----
+  let base = null;
+  function makeBase(seed) {
+    const rng = UI.rng(706 + seed);
+    const act = new Float64Array(N), reg = new Float64Array(N), ua = new Float64Array(N), uy = new Float64Array(N);
+    for (let i = 0; i < N; i++) {
+      act[i] = rng.normal(0, 1);
+      reg[i] = rng.uniform() < P_REG ? 1 : 0;
+      ua[i] = rng.uniform();
+      uy[i] = rng.uniform();
+    }
+    return { seed, act, reg, ua, uy };
+  }
+
+  // ---- логистическая регрессия (IRLS) ----
+  function solve(M, b) {
+    const n = b.length, a = M.map((r, i) => r.concat([b[i]]));
+    for (let c = 0; c < n; c++) {
+      let p = c;
+      for (let r = c + 1; r < n; r++) if (Math.abs(a[r][c]) > Math.abs(a[p][c])) p = r;
+      [a[c], a[p]] = [a[p], a[c]];
+      for (let r = 0; r < n; r++) {
+        if (r === c) continue;
+        const f = a[r][c] / a[c][c];
+        for (let k = c; k <= n; k++) a[r][k] -= f * a[c][k];
+      }
+    }
+    return a.map((r, i) => r[n] / r[i]);
+  }
+  // X — функция (i, out) → заполняет строку признаков; p — число признаков
+  const warm = {}; // тёплый старт: прошлое решение той же модели — Ньютону хватает 2–3 шагов
+  function fitLogit(rowFn, p, y, key) {
+    let beta = warm[key] ? warm[key].slice() : new Array(p).fill(0);
+    const row = new Float64Array(p);
+    for (let it = 0; it < 25; it++) {
+      const H = []; for (let a = 0; a < p; a++) H.push(new Array(p).fill(0));
+      const g = new Array(p).fill(0);
+      for (let i = 0; i < N; i++) {
+        rowFn(i, row);
+        let eta = 0; for (let a = 0; a < p; a++) eta += row[a] * beta[a];
+        const mu = 1 / (1 + Math.exp(-eta)), w = mu * (1 - mu) + 1e-9, r = y[i] - mu;
+        for (let a = 0; a < p; a++) {
+          g[a] += row[a] * r;
+          const wa = w * row[a];
+          for (let b = a; b < p; b++) H[a][b] += wa * row[b];
+        }
+      }
+      for (let a = 0; a < p; a++) { H[a][a] += 1e-8; for (let b = 0; b < a; b++) H[a][b] = H[b][a]; }
+      const step = solve(H, g);
+      let mx = 0;
+      beta = beta.map((v, a) => { mx = Math.max(mx, Math.abs(step[a])); return v + step[a]; });
+      if (mx < 1e-7) break;
+    }
+    if (!beta.every(Number.isFinite) && warm[key]) { delete warm[key]; return fitLogit(rowFn, p, y, key); }
+    warm[key] = beta.slice();
+    return beta;
+  }
+  const dot = (row, beta) => { let s = 0; for (let a = 0; a < beta.length; a++) s += row[a] * beta[a]; return s; };
+  const L = UI.logistic;
+
+  let last = null;
+  function compute() {
+    if (!base || base.seed !== state.seed) base = makeBase(state.seed);
+    const { act, reg, ua, uy } = base;
+    const A = new Float64Array(N), Y = new Float64Array(N);
+    let truth = 0;
+    for (let i = 0; i < N; i++) {
+      const e = L(-1.6 + state.conf * (0.7 * act[i] + 0.3 * reg[i]) + state.jump * (act[i] > 1 ? 1 : 0));
+      A[i] = ua[i] < e ? 1 : 0;
+      const lin0 = -1.6 + 0.5 * reg[i] + 0.9 * act[i] - state.q * act[i] * act[i];
+      Y[i] = uy[i] < L(lin0 + TAU * A[i]) ? 1 : 0;
+      truth += L(lin0 + TAU) - L(lin0);
+    }
+    truth /= N;
+
+    // наивное сравнение
+    let s1 = 0, n1 = 0, s0 = 0, n0 = 0;
+    for (let i = 0; i < N; i++) { if (A[i]) { s1 += Y[i]; n1++; } else { s0 += Y[i]; n0++; } }
+    const naive = s1 / n1 - s0 / n0, pA = n1 / N;
+
+    // g-формула
+    const pY = state.okY ? 5 : 4;
+    const rowY = (i, out, a) => { out[0] = 1; out[1] = a == null ? A[i] : a; out[2] = reg[i]; out[3] = act[i]; if (pY === 5) out[4] = act[i] * act[i]; };
+    const bY = fitLogit((i, out) => rowY(i, out), pY, Y, "Y" + pY + "|" + state.seed);
+    const m1 = new Float64Array(N), m0 = new Float64Array(N), row = new Float64Array(pY);
+    let g = 0;
+    for (let i = 0; i < N; i++) {
+      rowY(i, row, 1); m1[i] = L(dot(row, bY));
+      rowY(i, row, 0); m0[i] = L(dot(row, bY));
+      g += m1[i] - m0[i];
+    }
+    g /= N;
+
+    // пропенсити и IPW
+    const pP = state.okA ? 4 : 3;
+    const rowA = (i, out) => { out[0] = 1; out[1] = act[i]; out[2] = reg[i]; if (pP === 4) out[3] = act[i] > 1 ? 1 : 0; };
+    const bA = fitLogit(rowA, pP, A, "A" + pP + "|" + state.seed);
+    const eh = new Float64Array(N), rowP = new Float64Array(pP);
+    let w1 = 0, wy1 = 0, w0 = 0, wy0 = 0, sw = 0, sw2 = 0, wmax = 0, aipw = 0;
+    for (let i = 0; i < N; i++) {
+      rowA(i, rowP);
+      const e = Math.min(1 - 1e-6, Math.max(1e-6, L(dot(rowP, bA))));
+      eh[i] = e;
+      const w = A[i] ? pA / e : (1 - pA) / (1 - e);
+      if (A[i]) { w1 += w; wy1 += w * Y[i]; } else { w0 += w; wy0 += w * Y[i]; }
+      sw += w; sw2 += w * w; if (w > wmax) wmax = w;
+      aipw += m1[i] - m0[i] + (A[i] ? (Y[i] - m1[i]) / e : -(Y[i] - m0[i]) / (1 - e));
+    }
+    const ipw = wy1 / w1 - wy0 / w0;
+    aipw /= N;
+    last = { truth: 100 * truth, naive: 100 * naive, g: 100 * g, ipw: 100 * ipw, aipw: 100 * aipw };
+    return Object.assign({ pA, wmax, ess: (sw * sw) / sw2, A, eh }, last);
+  }
+
+  function draw() {
+    const r = compute();
+    const okY = state.okY || state.q === 0, okA = state.okA || state.jump === 0;
+    stats.set("truth", UI.signed(r.truth, 2, " п.п."));
+    stats.set("naive", UI.signed(r.naive, 2, " п.п."));
+    stats.set("g", UI.signed(r.g, 2, " п.п."));
+    stats.set("ipw", UI.signed(r.ipw, 2, " п.п."));
+    stats.set("aipw", UI.signed(r.aipw, 2, " п.п."));
+    stats2.set("share", UI.pct(r.pA, 1));
+    stats2.set("wmax", UI.num(r.wmax, 1));
+    stats2.set("ess", UI.num(r.ess, 0) + " из " + UI.num(N, 0));
+
+    // Лес оценок
+    const rows = [
+      { key: "naive", name: "наивное сравнение", y: 4, color: "--context" },
+      { key: "g", name: "g-формула", y: 3, color: okY ? "--series-1" : "--series-2" },
+      { key: "ipw", name: "IPW", y: 2, color: okA ? "--series-1" : "--series-2" },
+      { key: "aipw", name: "AIPW", y: 1, color: okY || okA ? "--series-1" : "--series-2" },
+    ];
+    const all = [r.truth, 0].concat(rows.map((q) => r[q.key]));
+    history.forEach((h) => rows.forEach((q) => all.push(h[q.key])));
+    const lo = Math.floor(Math.min.apply(null, all) / 2) * 2, hi = Math.ceil((Math.max.apply(null, all) + 1.5) / 2) * 2;
+    forest.setX([lo, hi]);
+    forest.clear();
+    forest.vline(0, { color: "var(--text-secondary)", dash: "", width: 1 });
+    rows.forEach((q) => {
+      forest.text(lo, q.y, q.name, { anchor: "end", dx: -10, dy: 4 });
+      if (history.length) forest.points(history.map((h) => [h[q.key], q.y]), { r: 3.2, color: q.color, opacity: 0.3, ring: 0 });
+      forest.points([[r[q.key], q.y]], { r: 6, color: q.color, top: true });
+      forest.text(r[q.key], q.y, UI.num(r[q.key], 1), { dx: 0, dy: -12, anchor: "middle" });
+    });
+    forest.vline(r.truth, { label: "истина " + UI.num(r.truth, 1) + " п.п." });
+
+    // Перекрытие пропенсити
+    const B = 40, c1 = new Array(B).fill(0), c0 = new Array(B).fill(0);
+    let n1 = 0, n0 = 0;
+    for (let i = 0; i < N; i++) {
+      const b = Math.min(B - 1, Math.floor(r.eh[i] * B));
+      if (r.A[i]) { c1[b]++; n1++; } else { c0[b]++; n0++; }
+    }
+    const h1 = c1.map((c, b) => [(b + 0.5) / B, (100 * c) / n1]);
+    const h0 = c0.map((c, b) => [(b + 0.5) / B, (100 * c) / n0]);
+    const ymax = Math.max.apply(null, h1.concat(h0).map((p) => p[1]));
+    ps.setY([0, Math.max(5, Math.ceil(ymax / 5) * 5)]);
+    ps.clear();
+    ps.bars(h0, { width: 1 / B, color: "--context", opacity: 0.55, gap: 1 });
+    ps.bars(h1, { width: 1 / B, color: "--series-1", opacity: 0.6, gap: 1 });
+    ps.hover((x) => {
+      if (x < 0 || x > 1) return null;
+      const b = Math.min(B - 1, Math.max(0, Math.floor(x * B)));
+      return { x: (b + 0.5) / B, html: "<b>пропенсити " + UI.num(b / B, 3) + "–" + UI.num((b + 1) / B, 3) + "</b><br>не подключили: " + UI.num(h0[b][1], 1) + "%<br>подключили: " + UI.num(h1[b][1], 1) + "%" };
+    });
+  }
+  draw();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>П5. Фильтр «только активные» — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>П5. Фильтр «только активные»</h1>
+  <p class="lead">Честный A/B-тест «ленты вдохновения». Лента может поднимать активность, скрытый интерес к поездкам — и активность, и бронирования. Выберите, кого анализировать, и посмотрите, как фильтр по «активности» рождает эффект, которого нет.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div class="controls" id="controls2"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="chart"></div>
+    <div id="legend"></div>
+    <p class="note">Ожидаемая оценка эффекта ленты на бронь за 30 дней при разной силе влияния ленты на активность. Точка — текущее положение ползунка. Пунктир — истина: её же даёт анализ всех рандомизированных.</p>
+  </div>
+
+  <div class="card">
+    <div id="dens"></div>
+    <div id="legend2"></div>
+    <p class="note">Распределение скрытого интереса к поездкам у тех, кто попал в анализ. Если распределения у групп с лентой и без неё разные, сравнение групп — это сравнение разных людей.</p>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Поставьте влияние ленты на активность на 0 и выберите «только активные»: оценка совпадает с истиной. Теперь поднимайте ползунок — смещение растёт.<br>
+      2. Задайте истинный эффект +1 п.п. и анализ «только активных». При какой силе влияния ленты на активность оценка меняет знак?<br>
+      3. Обнулите влияние интереса на бронь. Распределения интереса у активных по-прежнему разные — почему смещение исчезло?
+    </div>
+    <p class="note" style="margin-top:10px">Модель: интерес ~ N(0, 1); P(активен) = logistic(−0,5 + a·лента + g·интерес); P(бронь) = logistic(−2,8 + b·лента + d·интерес). Коэффициент b подбирается так, чтобы средний эффект на всех был равен заданному. Значения — ожидаемые, без шума выборки. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "П5", lesson: "course/tracks/causal/lesson-c5.md" });
+
+  const S0 = -0.5, B0 = -2.8;
+  const state = { truth: 0, alpha: 1.2, gamma: 1.5, delta: 0.9, who: "active" };
+  // Сетка по скрытому интересу и веса нормального распределения
+  const U = UI.linspace(-4.5, 4.5, 181);
+  const W = UI.normalize(U.map((u) => UI.normalPdf(u)));
+  const L = UI.logistic;
+
+  const ctl = UI.$("#controls"), ctl2 = UI.$("#controls2");
+  UI.slider(ctl, { label: "Истинный эффект ленты на бронь", min: -3, max: 3, step: 0.5, value: state.truth, format: (v) => UI.signed(v, 1, " п.п."), onInput: (v) => { state.truth = v; draw(); } });
+  UI.slider(ctl, { label: "Лента → активность", min: 0, max: 2.5, step: 0.1, value: state.alpha, format: (v) => UI.num(v, 1), onInput: (v) => { state.alpha = v; draw(); } });
+  UI.select(ctl, {
+    label: "Кого анализируем", value: state.who,
+    options: [{ value: "all", label: "всех рандомизированных" }, { value: "active", label: "только активных" }, { value: "inactive", label: "только неактивных" }],
+    onChange: (v) => { state.who = v; draw(); },
+  });
+  UI.slider(ctl2, { label: "Интерес → активность", min: 0, max: 2.5, step: 0.1, value: state.gamma, format: (v) => UI.num(v, 1), onInput: (v) => { state.gamma = v; draw(); } });
+  UI.slider(ctl2, { label: "Интерес → бронь", min: 0, max: 1.5, step: 0.1, value: state.delta, format: (v) => UI.num(v, 1), onInput: (v) => { state.delta = v; draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "truth", label: "Истинный эффект" },
+    { key: "est", label: "Оценка на выбранных" },
+    { key: "bias", label: "Смещение" },
+    { key: "share", label: "Активных: без ленты / с лентой" },
+  ]);
+
+  const chart = UI.chart(UI.$("#chart"), {
+    height: 320, title: "Оценка эффекта при разной силе стрелки «лента → активность»",
+    x: { domain: [0, 2.5], label: "насколько лента повышает активность (шкала логита)", format: (v) => UI.num(v, 1) },
+    y: { domain: [-4, 1], label: "оценка эффекта, п.п.", format: (v) => UI.num(v, 1) },
+  });
+  UI.legend(UI.$("#legend"), [
+    { label: "только активные", color: "var(--series-1)", kind: "line" },
+    { label: "только неактивные", color: "var(--series-2)", kind: "line" },
+    { label: "истина = все рандомизированные", color: "var(--truth)", kind: "dash" },
+  ]);
+
+  const dens = UI.chart(UI.$("#dens"), {
+    height: 260, title: "Кто попал в анализ: интерес к поездкам",
+    x: { domain: [-4, 4], label: "скрытый интерес к поездкам", format: (v) => UI.num(v, 0) },
+    y: { domain: [0, 1], hide: true },
+  });
+  UI.legend(UI.$("#legend2"), [
+    { label: "без ленты", color: "var(--context)", kind: "line" },
+    { label: "с лентой", color: "var(--series-1)", kind: "line" },
+  ]);
+
+  // Подбираем коэффициент b так, чтобы средний эффект на всех был равен заданному
+  function solveBeta(target, delta) {
+    const eff = (b) => { let s = 0; for (let i = 0; i < U.length; i++) s += W[i] * (L(B0 + b + delta * U[i]) - L(B0 + delta * U[i])); return s; };
+    let lo = -6, hi = 6;
+    for (let k = 0; k < 60; k++) { const mid = (lo + hi) / 2; if (eff(mid) < target) lo = mid; else hi = mid; }
+    return (lo + hi) / 2;
+  }
+
+  // Ожидаемая доля броней в группе a среди отобранных (who) и доля активных
+  function arm(a, alpha, gamma, beta, delta, who) {
+    let num = 0, den = 0, act = 0;
+    for (let i = 0; i < U.length; i++) {
+      const ps = L(S0 + alpha * a + gamma * U[i]);
+      const sel = who === "all" ? 1 : who === "active" ? ps : 1 - ps;
+      const py = L(B0 + beta * a + delta * U[i]);
+      num += W[i] * sel * py; den += W[i] * sel; act += W[i] * ps;
+    }
+    return { p: num / den, share: act };
+  }
+  function estimate(alpha, beta, who) {
+    return arm(1, alpha, state.gamma, beta, state.delta, who).p - arm(0, alpha, state.gamma, beta, state.delta, who).p;
+  }
+
+  function draw() {
+    const beta = solveBeta(state.truth / 100, state.delta);
+    const r1 = arm(1, state.alpha, state.gamma, beta, state.delta, state.who);
+    const r0 = arm(0, state.alpha, state.gamma, beta, state.delta, state.who);
+    const est = 100 * (r1.p - r0.p);
+    stats.set("truth", UI.signed(state.truth, 2, " п.п."));
+    stats.set("est", UI.signed(est, 2, " п.п."));
+    stats.set("bias", UI.signed(est - state.truth, 2, " п.п."));
+    stats.set("share", UI.pct(r0.share, 0) + " / " + UI.pct(r1.share, 0));
+
+    // График 1: оценки по силе стрелки «лента → активность»
+    const alphas = UI.linspace(0, 2.5, 51);
+    const act = alphas.map((al) => [al, 100 * estimate(al, beta, "active")]);
+    const ina = alphas.map((al) => [al, 100 * estimate(al, beta, "inactive")]);
+    const ys = act.concat(ina).map((p) => p[1]).concat([state.truth]);
+    const ymin = Math.min(-1, Math.floor(Math.min.apply(null, ys) - 0.5));
+    const ymax = Math.max(1, Math.ceil(Math.max.apply(null, ys) + 0.5));
+    chart.setY([ymin, ymax]);
+    chart.clear();
+    chart.hline(0, { color: "var(--axis)", dash: "", width: 1 });
+    chart.hline(state.truth, { color: "var(--truth)", dash: "6 5", label: "истина " + UI.signed(state.truth, 1, " п.п.") });
+    chart.line(act, { color: "--series-1", width: state.who === "active" ? 3 : 1.8, opacity: state.who === "inactive" ? 0.5 : 1 });
+    chart.line(ina, { color: "--series-2", width: state.who === "inactive" ? 3 : 1.8, opacity: state.who === "active" ? 0.5 : 1 });
+    const cur = state.who === "all" ? state.truth : est;
+    chart.points([[state.alpha, cur]], { color: state.who === "inactive" ? "--series-2" : state.who === "active" ? "--series-1" : "var(--truth)", r: 6, top: true });
+    chart.hover((x) => {
+      if (x < 0 || x > 2.5) return null;
+      const i = Math.round(x / 0.05);
+      return { x: alphas[i], html: "<b>лента → активность: " + UI.num(alphas[i], 2) + "</b><br>только активные: " + UI.signed(act[i][1], 2, " п.п.") + "<br>только неактивные: " + UI.signed(ina[i][1], 2, " п.п.") + "<br>истина: " + UI.signed(state.truth, 2, " п.п.") };
+    });
+
+    // График 2: распределение интереса среди отобранных
+    const sel = (a, u) => { const ps = L(S0 + state.alpha * a + state.gamma * u); return state.who === "all" ? 1 : state.who === "active" ? ps : 1 - ps; };
+    const d0 = UI.normalize(U.map((u, i) => W[i] * sel(0, u)));
+    const d1 = UI.normalize(U.map((u, i) => W[i] * sel(1, u)));
+    const m0 = UI.sum(U.map((u, i) => u * d0[i])), m1 = UI.sum(U.map((u, i) => u * d1[i]));
+    dens.setY([0, Math.max(Math.max.apply(null, d0), Math.max.apply(null, d1)) * 1.15]);
+    dens.clear();
+    const inside = (p) => p[0] >= -4 && p[0] <= 4;
+    dens.line(U.map((u, i) => [u, d0[i]]).filter(inside), { color: "--context", width: 2.2 });
+    dens.line(U.map((u, i) => [u, d1[i]]).filter(inside), { color: "--series-1", width: 2.2 });
+    dens.vline(m0, { color: "var(--context)", dash: "2 3", width: 1.2 });
+    dens.vline(m1, { color: "var(--series-1)", dash: "2 3", width: 1.2 });
+    dens.text(-3.9, dens.y.domain[1], "среднее: без ленты " + UI.num(m0, 2) + ", с лентой " + UI.num(m1, 2), { dy: 14 });
+    dens.hover((x) => {
+      if (x < -4 || x > 4) return null;
+      const i = Math.max(0, Math.min(U.length - 1, Math.round((x + 4.5) / 0.05)));
+      return { x: U[i], html: "<b>интерес " + UI.num(U[i], 2) + "</b><br>без ленты: " + UI.num(100 * d0[i], 2) + "%<br>с лентой: " + UI.num(100 * d1[i], 2) + "%" };
+    });
+  }
+  draw();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Н11. Граф вычислений — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+<style>
+  .graph svg { width: 100%; height: auto; display: block; }
+  .graph .node-label { font-size: 13px; fill: var(--text-primary); }
+  .graph .node-val { font-size: 14px; font-weight: 700; fill: var(--series-1); }
+  .graph .node-grad { font-size: 12.5px; fill: var(--series-2); }
+  .graph .edge-label { font-size: 12px; font-weight: 600; paint-order: stroke; stroke: var(--surface-1); stroke-width: 4px; }
+  .steptext { background: var(--accent-soft); border-radius: 10px; padding: 9px 12px; font-size: 14px; margin-top: 10px; min-height: 2.6em; }
+  .steptext b { font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Н11. Граф вычислений</h1>
+  <p class="lead">Формула разложена на простые операции. Прямой проход считает значения узлов и запоминает локальные производные, обратный — идёт от выхода к листьям и прибавляет каждому родителю «градиент узла × локальная производная». Двигайте входы и проходите оба прохода по шагам.</p>
+
+  <div class="card">
+    <div class="controls" id="exprbox"></div>
+    <div class="controls" id="inputs"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div class="controls" id="stepbtns"></div>
+    <div class="graph" id="graph"></div>
+    <div class="steptext" id="steptext"></div>
+    <p class="note" style="margin-top:8px">Синим — значение узла, оранжевым — градиент выхода по нему. Серые узлы — листья: входы и параметры. На стрелках при прямом шаге — локальная производная, при обратном — вклад, который уходит родителю.</p>
+  </div>
+
+  <div class="card">
+    <div id="curve"></div>
+    <div id="legend"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. В выражении «нейрон с квадратичной ошибкой» уменьшайте b, пока z не станет отрицательным. Что стало с градиентами по w и b и почему?<br>
+      2. Выберите «x·x + x» и пройдите обратный проход по шагам. Сколько вкладов приходит в x и как они складываются в 2x + 1?<br>
+      3. Двигайте w и следите за касательной на графике L(w): её наклон равен ∂L/∂w в узле w. При каких w наклон нулевой и чем эти точки отличаются?
+    </div>
+    <p class="note" style="margin-top:10px">Числа условные (синтетические): те же выражения и стартовые значения, что в разделах 1 и 3 практики. Численная производная — центральная разность с шагом 10⁻⁶.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "Н11", lesson: "course/tracks/nn/lesson-n11.md" });
+
+  const sig = (t) => 1 / (1 + Math.exp(-t));
+  const EXPRS = {
+    neuron: {
+      title: "нейрон с квадратичной ошибкой: L = (ReLU(w·x + b) − y)²",
+      out: "L", sweep: "w",
+      inputs: { x: 2, w: 0.6, b: 0.5, y: 1 },
+      ranges: { x: [-3, 3], w: [-3, 3], b: [-3, 3], y: [-1, 3] },
+      nodes: [
+        { id: "x", leaf: true, pos: [0, 0] },
+        { id: "w", leaf: true, pos: [0, 1] },
+        { id: "m", label: "m = w·x", parents: ["w", "x"], pos: [1, 0.5], f: (v) => [v.w * v.x, [v.x, v.w]] },
+        { id: "b", leaf: true, pos: [1, 1.65] },
+        { id: "z", label: "z = m + b", parents: ["m", "b"], pos: [2, 1], f: (v) => [v.m + v.b, [1, 1]] },
+        { id: "a", label: "a = ReLU(z)", parents: ["z"], pos: [3, 1], f: (v) => [Math.max(v.z, 0), [v.z > 0 ? 1 : 0]] },
+        { id: "y", leaf: true, pos: [3, 2.1] },
+        { id: "d", label: "d = a − y", parents: ["a", "y"], pos: [4, 1.5], f: (v) => [v.a - v.y, [1, -1]] },
+        { id: "L", label: "L = d²", parents: ["d"], pos: [5, 1.5], f: (v) => [v.d * v.d, [2 * v.d]] },
+      ],
+    },
+    twice: {
+      title: "переменная дважды: f = x·x + x",
+      out: "f", sweep: "x",
+      inputs: { x: 3 },
+      ranges: { x: [-3, 3] },
+      nodes: [
+        { id: "x", leaf: true, pos: [0, 1.2] },
+        { id: "p", label: "p = x·x", parents: ["x", "x"], pos: [1.4, 0], f: (v) => [v.x * v.x, [v.x, v.x]] },
+        { id: "f", label: "f = p + x", parents: ["p", "x"], pos: [2.8, 1.2], f: (v) => [v.p + v.x, [1, 1]] },
+      ],
+    },
+    logistic: {
+      title: "логистическая потеря: L = −log σ(w·x + b)",
+      out: "L", sweep: "w",
+      inputs: { x: 1.5, w: -0.4, b: 0.3 },
+      ranges: { x: [-3, 3], w: [-3, 3], b: [-3, 3] },
+      nodes: [
+        { id: "x", leaf: true, pos: [0, 0] },
+        { id: "w", leaf: true, pos: [0, 1] },
+        { id: "m", label: "m = w·x", parents: ["w", "x"], pos: [1, 0.5], f: (v) => [v.w * v.x, [v.x, v.w]] },
+        { id: "b", leaf: true, pos: [1, 1.65] },
+        { id: "z", label: "z = m + b", parents: ["m", "b"], pos: [2, 1], f: (v) => [v.m + v.b, [1, 1]] },
+        { id: "s", label: "s = σ(z)", parents: ["z"], pos: [3, 1], f: (v) => { const s = sig(v.z); return [s, [s * (1 - s)]]; } },
+        { id: "L", label: "L = −log s", parents: ["s"], pos: [4, 1], f: (v) => [-Math.log(v.s), [-1 / v.s]] },
+      ],
+    },
+  };
+
+  const state = { expr: "neuron", inp: Object.assign({}, EXPRS.neuron.inputs), step: null };
+  const E = () => EXPRS[state.expr];
+  const ops = () => E().nodes.filter((n) => !n.leaf);
+  const maxStep = () => 2 * ops().length + 1;
+  const f2 = (v) => UI.num(v, 2);
+  const par = (v) => (v < 0 ? "(" + f2(v) + ")" : f2(v));
+  const SUP = "⁰¹²³⁴⁵⁶⁷⁸⁹";
+  const sci = (x) => {
+    if (!isFinite(x)) return "—";
+    if (x < 1e-12) return "< 10⁻¹²";
+    if (x >= 0.01) return UI.num(x, 3);
+    const e = Math.floor(Math.log10(x)), m = x / Math.pow(10, e);
+    return UI.num(m, 1) + "·10⁻" + String(-e).split("").map((c) => SUP[+c]).join("");
+  };
+
+  /* ---------- вычисления ---------- */
+  function forward(inp) {
+    const v = {}, loc = {};
+    for (const n of E().nodes) {
+      if (n.leaf) v[n.id] = inp[n.id];
+      else { const r = n.f(v); v[n.id] = r[0]; loc[n.id] = r[1]; }
+    }
+    return { v, loc };
+  }
+  const outAt = (name, val) => forward(Object.assign({}, state.inp, { [name]: val })).v[E().out];
+
+  // состояние на шаге: какие значения посчитаны, какие градиенты накоплены
+  function atStep(step) {
+    const { v, loc } = forward(state.inp);
+    const K = ops().length, list = ops();
+    const g = {}, touched = {};
+    E().nodes.forEach((n) => { g[n.id] = 0; });
+    const shownVal = {};
+    E().nodes.forEach((n) => { if (n.leaf) shownVal[n.id] = true; });
+    const nF = Math.min(step, K);
+    for (let i = 0; i < nF; i++) shownVal[list[i].id] = true;
+    let cur = null, phase = "start", act = [];
+    if (step >= 1 && step <= K) { cur = list[step - 1]; phase = "fwd"; act = cur.parents.map((p, k) => ({ from: p, to: cur.id, k, txt: par(loc[cur.id][k]) })); }
+    if (step >= K + 1) { g[E().out] = 1; touched[E().out] = true; phase = step === K + 1 ? "seed" : "bwd"; }
+    const nB = Math.max(0, step - K - 1);
+    for (let j = 0; j < nB; j++) {
+      const n = list[K - 1 - j];
+      n.parents.forEach((p, k) => {
+        const contrib = g[n.id] * loc[n.id][k];
+        g[p] += contrib; touched[p] = true;
+        if (j === nB - 1) act.push({ from: p, to: n.id, k, txt: par(contrib), contrib });
+      });
+      if (j === nB - 1) cur = n;
+    }
+    if (step === K + 1) cur = E().nodes.find((n) => n.id === E().out);
+    return { v, loc, g, touched, shownVal, cur, phase, act, K };
+  }
+
+  /* ---------- элементы управления ---------- */
+  UI.select(UI.$("#exprbox"), {
+    label: "Выражение", value: state.expr,
+    options: [
+      { value: "neuron", label: "нейрон с квадратичной ошибкой" },
+      { value: "twice", label: "x·x + x — переменная дважды" },
+      { value: "logistic", label: "логистическая потеря −log σ(w·x + b)" },
+    ],
+    onChange: (val) => { state.expr = val; state.inp = Object.assign({}, E().inputs); state.step = null; build(); },
+  });
+
+  let stats = null;
+  function build() {
+    const box = UI.$("#inputs"); box.innerHTML = "";
+    Object.keys(E().inputs).forEach((name) => {
+      const r = E().ranges[name];
+      UI.slider(box, { label: name, min: r[0], max: r[1], step: 0.05, value: state.inp[name], format: f2, onInput: (val) => { state.inp[name] = val; draw(); } });
+    });
+    const sw = E().sweep, out = E().out;
+    UI.$("#stats").innerHTML = "";
+    stats = UI.stats(UI.$("#stats"), [
+      { key: "out", label: "Выход " + out },
+      { key: "auto", label: "∂" + out + "/∂" + sw + " — обратный проход" },
+      { key: "num", label: "∂" + out + "/∂" + sw + " — численно" },
+      { key: "diff", label: "Разница" },
+    ]);
+    draw();
+  }
+
+  const btns = UI.$("#stepbtns");
+  const go = (s) => { state.step = Math.max(0, Math.min(maxStep(), s)); draw(); };
+  const curStep = () => (state.step === null ? maxStep() : state.step);
+  UI.button(btns, { label: "Сначала", onClick: () => go(0) });
+  UI.button(btns, { label: "← Шаг назад", onClick: () => go(curStep() - 1) });
+  UI.button(btns, { label: "Шаг вперёд →", primary: true, onClick: () => go(curStep() + 1) });
+  UI.button(btns, { label: "Показать всё", onClick: () => go(maxStep()) });
+
+  /* ---------- граф ---------- */
+  const NS = "http://www.w3.org/2000/svg";
+  const mk = (tag, attrs, parent, text) => {
+    const e = document.createElementNS(NS, tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (text != null) e.textContent = text;
+    if (parent) parent.appendChild(e);
+    return e;
+  };
+  const BW = 124, BH = 64, DX = 146, DY = 78, PAD = 12;
+  const center = (n) => [PAD + BW / 2 + n.pos[0] * DX, PAD + BH / 2 + 8 + n.pos[1] * DY];
+
+  function drawGraph(st) {
+    const nodes = E().nodes, byId = {};
+    nodes.forEach((n) => { byId[n.id] = n; });
+    const W = PAD * 2 + BW + DX * Math.max(...nodes.map((n) => n.pos[0]));
+    const H = PAD * 2 + BH + 16 + DY * Math.max(...nodes.map((n) => n.pos[1]));
+    const host = UI.$("#graph"); host.innerHTML = "";
+    const svg = mk("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Граф вычислений" }, host);
+    svg.style.maxWidth = Math.round(W * 1.15) + "px";
+    svg.style.margin = "0 auto";
+    const defs = mk("defs", {}, svg);
+    [["g", "var(--axis)"], ["f", "var(--series-1)"], ["b", "var(--series-2)"]].forEach(([id, c]) => {
+      const m = mk("marker", { id: "ar-" + id, viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" }, defs);
+      mk("path", { d: "M0,0 L10,5 L0,10 z", style: `fill:${c}` }, m);
+    });
+
+    // рёбра
+    const actKey = {};
+    st.act.forEach((a) => { actKey[a.from + ">" + a.to + ">" + a.k] = a; });
+    nodes.filter((n) => !n.leaf).forEach((n) => {
+      n.parents.forEach((p, k) => {
+        const dup = n.parents.filter((q) => q === p).length > 1;
+        const [x0, y0] = center(byId[p]), [x1, y1] = center(n);
+        const sx = x0 + BW / 2, sy = y0, ex = x1 - BW / 2, ey = y1;
+        const bend = dup ? (n.parents.indexOf(p) === k ? -24 : 24) : 0;
+        const mx = (sx + ex) / 2, my = (sy + ey) / 2;
+        const len = Math.hypot(ex - sx, ey - sy) || 1, nx = -(ey - sy) / len, ny = (ex - sx) / len;
+        const cx = mx + nx * bend * 2, cy = my + ny * bend * 2;
+        const a = actKey[p + ">" + n.id + ">" + k];
+        const color = a ? (st.phase === "fwd" ? "var(--series-1)" : "var(--series-2)") : "var(--axis)";
+        const mid = a ? (st.phase === "fwd" ? "f" : "b") : "g";
+        const d = st.phase === "bwd" && a
+          ? `M${ex},${ey} Q${cx},${cy} ${sx},${sy}`
+          : `M${sx},${sy} Q${cx},${cy} ${ex},${ey}`;
+        mk("path", { d, style: `fill:none;stroke:${color};stroke-width:${a ? 2.6 : 1.5}`, "marker-end": `url(#ar-${mid})` }, svg);
+        if (a) {
+          const lx = 0.25 * sx + 0.5 * cx + 0.25 * ex, ly = 0.25 * sy + 0.5 * cy + 0.25 * ey;
+          mk("text", { x: lx, y: ly - 6, "text-anchor": "middle", class: "edge-label", style: `fill:${color}` }, svg, (st.phase === "fwd" ? "×" : "+") + a.txt);
+        }
+      });
+    });
+
+    // узлы
+    nodes.forEach((n) => {
+      const [cx, cy] = center(n);
+      const isCur = st.cur && st.cur.id === n.id;
+      mk("rect", {
+        x: cx - BW / 2, y: cy - BH / 2, width: BW, height: BH, rx: 10,
+        style: `fill:${n.leaf ? "var(--surface-0)" : "var(--surface-1)"};stroke:${isCur ? "var(--focus)" : "var(--axis)"};stroke-width:${isCur ? 2.8 : 1.3}`,
+      }, svg);
+      mk("text", { x: cx, y: cy - 12, "text-anchor": "middle", class: "node-label" }, svg, n.label || n.id);
+      mk("text", { x: cx, y: cy + 6, "text-anchor": "middle", class: "node-val" }, svg, st.shownVal[n.id] ? f2(st.v[n.id]) : "?");
+      mk("text", { x: cx, y: cy + 23, "text-anchor": "middle", class: "node-grad" }, svg, "∂ = " + (st.touched[n.id] ? f2(st.g[n.id]) : "·"));
+    });
+  }
+
+  function stepText(st, step) {
+    const out = E().out;
+    if (step === 0) return "<b>Шаг 0.</b> Известны только листья — входы и параметры. Нажмите «Шаг вперёд», чтобы пройти прямой проход.";
+    if (st.phase === "fwd") {
+      const n = st.cur, locs = n.parents.map((p, k) => `∂${n.id}/∂${p} = ${f2(st.loc[n.id][k])}`);
+      return `<b>Прямой шаг ${step} из ${st.K}.</b> ${n.label} = ${f2(st.v[n.id])}. Узел запомнил локальные производные: ${locs.join("; ")}.`;
+    }
+    if (st.phase === "seed") return `<b>Начало обратного прохода.</b> ∂${out}/∂${out} = 1: выход сдвигается ровно на столько, на сколько сдвинули его самого.`;
+    const n = st.cur;
+    const parts = st.act.map((a) => `${a.from} += ${f2(st.g[n.id])} × ${par(st.loc[n.id][a.k])} = ${f2(a.contrib)}`);
+    const done = step === maxStep();
+    const tail = done ? ` Обратный проход закончен: у каждого листа полный градиент.` : "";
+    return `<b>Обратный шаг ${step - st.K - 1} из ${st.K}.</b> Узел ${n.label}, его градиент ${f2(st.g[n.id])}. Раздаём родителям: ${parts.join("; ")}.${tail}`;
+  }
+
+  /* ---------- график выхода от одного входа ---------- */
+  const copt = { height: 270, title: "выход как функция одного входа", x: { domain: [-3, 3], label: "" }, y: { domain: [0, 1], label: "" } };
+  const curve = UI.chart(UI.$("#curve"), copt);
+  UI.legend(UI.$("#legend"), [
+    { label: "выход при остальных входах неизменных", color: "var(--series-1)", kind: "line" },
+    { label: "касательная, наклон = градиент из обратного прохода", color: "var(--series-2)", kind: "line" },
+  ]);
+
+  function drawCurve(st) {
+    const sw = E().sweep, out = E().out, r = E().ranges[sw];
+    const xs = [], pts = [];
+    for (let i = 0; i <= 240; i++) { const t = r[0] + (r[1] - r[0]) * i / 240; xs.push(t); pts.push([t, outAt(sw, t)]); }
+    const ys = pts.map((p) => p[1]).filter(isFinite);
+    let lo = Math.min(...ys), hi = Math.max(...ys);
+    const pad = (hi - lo) * 0.08 || 1; lo -= pad; hi += pad;
+    curve.setX(r); curve.setY([lo, hi]);
+    curve.x.label = sw; curve.y.label = out;
+    curve.y.ticks = UI.ticks(lo, hi, 5);
+    copt.title = `${out} как функция ${sw} при остальных входах неизменных; точка — текущее значение`;
+    curve.clear();
+    curve.line(pts, { color: "--series-1", width: 2.4 });
+    const x0 = state.inp[sw], y0 = st.v[out], k = fullGrad();
+    // касательная, обрезанная по области графика
+    let a = x0 - 1, b = x0 + 1;
+    const clip = (t) => Math.max(r[0], Math.min(r[1], t));
+    a = clip(a); b = clip(b);
+    if (k !== 0) {
+      const tLo = x0 + (lo - y0) / k, tHi = x0 + (hi - y0) / k;
+      const t1 = Math.min(tLo, tHi), t2 = Math.max(tLo, tHi);
+      a = Math.max(a, t1); b = Math.min(b, t2);
+    }
+    curve.line([[a, y0 + k * (a - x0)], [b, y0 + k * (b - x0)]], { color: "--series-2", width: 2.4, top: true });
+    curve.points([[x0, y0]], { color: "--series-2", r: 5, top: true });
+    curve.hover((t) => {
+      if (t < r[0] || t > r[1]) return null;
+      return { x: t, html: `<b>${sw} = ${f2(t)}</b><br>${out} = ${UI.num(outAt(sw, t), 3)}` };
+    });
+  }
+
+  function fullGrad() {
+    const st = atStep(maxStep());
+    return st.g[E().sweep];
+  }
+
+  function draw() {
+    const step = curStep();
+    const st = atStep(step);
+    drawGraph(st);
+    UI.$("#steptext").innerHTML = step === maxStep() && state.step === null
+      ? "Показаны оба прохода целиком. Нажмите «Сначала», чтобы пройти прямой и обратный проход по шагам."
+      : stepText(st, step);
+    const sw = E().sweep, eps = 1e-6;
+    const auto = fullGrad();
+    const num = (outAt(sw, state.inp[sw] + eps) - outAt(sw, state.inp[sw] - eps)) / (2 * eps);
+    stats.set("out", UI.num(st.v[E().out], 3));
+    stats.set("auto", UI.num(auto, 4));
+    stats.set("num", UI.num(num, 4));
+    const diff = Math.abs(auto - num);
+    stats.set("diff", sci(diff));
+    drawCurve(st);
+  }
+
+  build();
+})();
+</script>
+</body>
+</html>

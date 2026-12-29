@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Н9. Фильтр на ряде метрики — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+<style>
+  #filter .chart svg { cursor: crosshair; touch-action: none; user-select: none; -webkit-user-select: none; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Н9. Фильтр на ряде метрики</h1>
+  <p class="lead">Ежедневные бронирования направления «Чемодана» с недельным ритмом, сдвигом уровня и аномальными днями. Выберите готовый фильтр или нарисуйте свой мышью — и смотрите, на что он откликается и сколько аномалий ловит при лучшем пороге.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div class="controls" id="buttons"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="filter"></div>
+    <p class="note">Веса фильтра по сдвигу относительно дня t: от 7 дней назад до 7 дней вперёд. Зажмите кнопку мыши и проведите по графику, чтобы нарисовать веса. Отклик в день t — сумма «вес × бронирования в день t + сдвиг».</p>
+  </div>
+
+  <div class="card">
+    <div id="series"></div>
+    <div id="legend1"></div>
+  </div>
+
+  <div class="card">
+    <div id="response"></div>
+    <div id="legend2"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Выберите «сглаживание», затем «детектор всплеска». Сколько аномалий ловит каждый при лучшем пороге и сколько даёт ложных тревог?<br>
+      2. Увеличьте силу недельного ритма до максимума и сравните «день минус среднее за неделю» с «детектором всплеска». Чей отклик теперь чище?<br>
+      3. Нарисуйте свой фильтр: пик в центре и отрицательные веса не на ±7, а на ±3 дня. Почему он хуже работает при сильном недельном ритме?
+    </div>
+    <p class="note" style="margin-top:10px">Порог подбирается автоматически: тот, при котором F1 (среднее гармоническое полноты и точности) максимален. Это подсказка задним числом — в работе порог подбирают на одних рядах, а проверяют на других. Первые и последние 7 дней не оцениваются: фильтру не хватает соседей. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "Н9", lesson: "course/tracks/nn/lesson-n9.md" });
+
+  const T = 182, HALF = 7, LAGS = UI.linspace(-HALF, HALF, 2 * HALF + 1);
+  const WEEK = [1.12, 1.10, 1.05, 1.02, 0.96, 0.80, 0.95];   // пн … вс, как в практике
+  const DAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
+
+  // Готовые фильтры: веса по сдвигам −7 … +7
+  function filt(pairs) { const w = new Array(15).fill(0); pairs.forEach(([lag, v]) => { w[lag + HALF] = v; }); return w; }
+  const PRESETS = {
+    spike: { label: "детектор всплеска", w: filt([[-7, -0.5], [0, 1], [7, -0.5]]) },
+    smooth: { label: "сглаживание: среднее за 7 дней", w: filt([-3, -2, -1, 0, 1, 2, 3].map((l) => [l, 1 / 7])) },
+    weekdiff: { label: "недельная разность", w: filt([[-7, -1], [0, 1]]) },
+    minusavg: { label: "день минус среднее за неделю", w: filt([-3, -2, -1, 0, 1, 2, 3].map((l) => [l, l === 0 ? 1 - 1 / 7 : -1 / 7])) },
+    custom: { label: "свой (рисуйте на графике)", w: null },
+  };
+  const state = { preset: "spike", w: PRESETS.spike.w.slice(), amp: 1.6, base: 420, seed: 0 };
+
+  const ctl = UI.$("#controls");
+  const sel = UI.select(ctl, {
+    label: "Фильтр", value: state.preset,
+    options: Object.keys(PRESETS).map((k) => ({ value: k, label: PRESETS[k].label })),
+    onChange: (v) => { state.preset = v; if (PRESETS[v].w) state.w = PRESETS[v].w.slice(); draw(); },
+  });
+  UI.slider(ctl, { label: "Сила недельного ритма", min: 0, max: 2, step: 0.1, value: state.amp, format: (v) => UI.num(v, 1), onInput: (v) => { state.amp = v; makeData(); draw(); } });
+  UI.slider(ctl, { label: "Броней в день на направлении", min: 50, max: 1000, step: 10, value: state.base, format: (v) => UI.num(v, 0), onInput: (v) => { state.base = v; makeData(); draw(); } });
+
+  const btns = UI.$("#buttons");
+  UI.button(btns, { label: "Новый ряд", primary: true, onClick: () => { state.seed += 1; makeData(); draw(); } });
+  UI.button(btns, { label: "Обнулить фильтр", onClick: () => { state.w = new Array(15).fill(0); toCustom(); draw(); } });
+  UI.button(btns, { label: "Отразить (вверх ↔ вниз)", onClick: () => { state.w = state.w.map((v) => -v); toCustom(); draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "caught", label: "Поймано аномалий" },
+    { key: "false", label: "Ложных тревог" },
+    { key: "f1", label: "F1 при лучшем пороге" },
+    { key: "sum", label: "Сумма весов фильтра" },
+  ]);
+
+  const fchart = UI.chart(UI.$("#filter"), {
+    height: 220, title: "Веса фильтра",
+    x: { domain: [-7.6, 7.6], ticks: LAGS, label: "сдвиг относительно дня t, дней", format: (v) => (v > 0 ? "+" : "") + UI.num(v, 0) },
+    y: { domain: [-1.2, 1.2], ticks: [-1, -0.5, 0, 0.5, 1], format: (v) => UI.num(v, 1) },
+  });
+  const schart = UI.chart(UI.$("#series"), {
+    height: 280, title: "Бронирования в день",
+    x: { domain: [0, T - 1], label: "день (день 0 — понедельник)" },
+    y: { domain: [0, 1000] },
+  });
+  UI.legend(UI.$("#legend1"), [
+    { label: "бронирования", color: "var(--series-1)", kind: "line" },
+    { label: "истинная аномалия", color: "var(--truth)", kind: "dot" },
+    { label: "сработал фильтр", color: "var(--series-2)", kind: "dot" },
+  ]);
+  const rchart = UI.chart(UI.$("#response"), {
+    height: 260, title: "Отклик фильтра",
+    x: { domain: [0, T - 1], label: "день" },
+    y: { domain: [-1, 1] },
+  });
+  UI.legend(UI.$("#legend2"), [
+    { label: "отклик", color: "var(--series-1)", kind: "line" },
+    { label: "лучший порог ±", color: "var(--text-secondary)", kind: "dash" },
+    { label: "сработал фильтр", color: "var(--series-2)", kind: "dot" },
+  ]);
+
+  // ---------- данные: тот же механизм, что в практике ----------
+  let y = [], anom = [];
+  function makeData() {
+    const rng = UI.rng(91 + 1000 * state.seed);
+    const mult = new Array(T).fill(1);
+    if (state.seed === 0) {
+      [[38, 1.9], [73, 0.45], [117, 2.1], [151, 0.55]].forEach(([d, m]) => { mult[d] = m; });
+    } else {
+      const k = rng.int(3, 6);
+      for (let i = 0; i < k; i++) {
+        const d = rng.int(10, T - 11);
+        mult[d] = rng.uniform() < 0.5 ? 1.5 + 0.8 * rng.uniform() : 0.3 + 0.35 * rng.uniform();
+      }
+    }
+    const trend = 0.1 * (2 * rng.uniform() - 1);
+    const shiftDay = state.seed === 0 ? 98 : rng.int(30, T - 30);
+    const shift = state.seed === 0 ? 1.25 : 0.75 + 0.6 * rng.uniform();
+    y = []; anom = [];
+    for (let t = 0; t < T; t++) {
+      let lam = state.base * Math.exp(trend * t / T) * (t >= shiftDay ? shift : 1);
+      lam *= 1 + state.amp * (WEEK[t % 7] - 1);
+      lam *= mult[t] * Math.exp(rng.normal(0, 0.05));
+      y.push(rng.poisson(Math.max(lam, 0.1)));
+      anom.push(mult[t] !== 1 ? 1 : 0);
+    }
+    state.shiftDay = shiftDay;
+  }
+
+  function toCustom() { state.preset = "custom"; sel.set("custom"); }
+
+  // ---------- рисование фильтра мышью ----------
+  let drawing = false, last = null;
+  function setTap(ev) {
+    const r = fchart.root.getBoundingClientRect();
+    const px = ((ev.clientX - r.left) / r.width) * fchart.W;
+    const py = ((ev.clientY - r.top) / r.height) * fchart.H;
+    const lag = Math.max(-HALF, Math.min(HALF, Math.round(fchart.ix(px))));
+    const m = fchart.m, d = fchart.y.domain;
+    let v = d[0] + ((fchart.H - m.b - py) / (fchart.H - m.t - m.b)) * (d[1] - d[0]);
+    v = Math.max(-1.2, Math.min(1.2, Math.round(v * 20) / 20));
+    if (Math.abs(v) < 0.04) v = 0;
+    // быстрое движение мыши пропускает позиции — заполняем их по прямой
+    if (last && last.lag !== lag) {
+      const step = lag > last.lag ? 1 : -1;
+      for (let l = last.lag + step; l !== lag; l += step) {
+        const a = (l - last.lag) / (lag - last.lag);
+        state.w[l + HALF] = Math.round((last.v + a * (v - last.v)) * 20) / 20;
+      }
+    }
+    state.w[lag + HALF] = v;
+    last = { lag, v };
+    if (state.preset !== "custom") toCustom();
+    draw();
+  }
+  fchart.root.addEventListener("pointerdown", (ev) => { ev.preventDefault(); drawing = true; last = null; fchart.root.setPointerCapture(ev.pointerId); setTap(ev); });
+  fchart.root.addEventListener("pointermove", (ev) => { if (drawing) setTap(ev); });
+  fchart.root.addEventListener("pointerup", () => { drawing = false; last = null; });
+  fchart.root.addEventListener("pointercancel", () => { drawing = false; last = null; });
+
+  // ---------- расчёт ----------
+  function respond() {
+    const out = new Array(T).fill(NaN);
+    for (let t = HALF; t < T - HALF; t++) {
+      let s = 0;
+      for (let i = 0; i < 15; i++) s += state.w[i] * y[t + i - HALF];
+      out[t] = s;
+    }
+    return out;
+  }
+  function bestThreshold(out) {
+    const idx = []; for (let t = HALF; t < T - HALF; t++) idx.push(t);
+    const nPos = idx.filter((t) => anom[t]).length;
+    const cands = Array.from(new Set(idx.map((t) => Math.abs(out[t])))).filter((v) => v > 1e-9).sort((a, b) => b - a);
+    let best = { f1: 0, thr: Infinity, tp: 0, fp: 0, nPos };
+    cands.forEach((th) => {
+      let tp = 0, fp = 0;
+      idx.forEach((t) => { if (Math.abs(out[t]) >= th) { if (anom[t]) tp++; else fp++; } });
+      const prec = tp / Math.max(tp + fp, 1), rec = tp / Math.max(nPos, 1);
+      const f1 = prec + rec > 0 ? (2 * prec * rec) / (prec + rec) : 0;
+      if (f1 > best.f1 + 1e-12) best = { f1, thr: th, tp, fp, nPos };
+    });
+    return best;
+  }
+
+  function draw() {
+    const out = respond();
+    const best = bestThreshold(out);
+    const flagged = (t) => isFinite(out[t]) && Math.abs(out[t]) >= best.thr;
+
+    stats.set("caught", best.tp + " из " + best.nPos);
+    stats.set("false", UI.num(best.fp));
+    stats.set("f1", UI.num(best.f1, 2));
+    stats.set("sum", UI.num(UI.sum(state.w), 2));
+
+    // фильтр
+    fchart.clear();
+    fchart.bars(LAGS.map((l, i) => [l, state.w[i], state.w[i] >= 0 ? "--series-1" : "--series-2"]), { width: 0.72 });
+    fchart.hline(0, { color: "var(--axis)", dash: "", width: 1 });
+    fchart.hover((x) => {
+      const l = Math.round(x); if (l < -HALF || l > HALF) return null;
+      const txt = l === 0 ? "сам день t" : (l < 0 ? (-l) + " дн. назад" : l + " дн. вперёд");
+      return { x: l, html: "<b>сдвиг " + (l > 0 ? "+" : "") + l + "</b> (" + txt + ")<br>вес: " + UI.num(state.w[l + HALF], 2) };
+    });
+
+    // ряд
+    const ymax = Math.max.apply(null, y) * 1.1;
+    schart.setY([0, ymax]);
+    schart.clear();
+    schart.line(y.map((v, t) => [t, v]), { color: "--series-1", width: 1.6 });
+    schart.vline(state.shiftDay, { color: "var(--context)", dash: "4 4", label: "сдвиг уровня", anchor: "start" });
+    for (let t = 0; t < T; t++) {
+      if (flagged(t)) schart.raw("circle", { cx: schart.sx(t), cy: schart.sy(y[t]), r: 3.6, fill: "var(--series-2)" });
+      if (anom[t]) schart.raw("circle", { cx: schart.sx(t), cy: schart.sy(y[t]), r: 7, fill: "none", stroke: "var(--truth)", "stroke-width": 1.6 });
+    }
+    schart.hover((x) => {
+      const t = Math.round(x); if (t < 0 || t >= T) return null;
+      return { x: t, html: "<b>день " + t + " (" + DAYS[t % 7] + ")</b><br>броней: " + UI.num(y[t]) + (anom[t] ? "<br>аномалия" : "") + (flagged(t) ? "<br>фильтр сработал" : "") };
+    });
+
+    // отклик
+    const fin = out.filter(isFinite);
+    let M = Math.max(1e-6, Math.max.apply(null, fin.map(Math.abs))) * 1.12;
+    rchart.setY([-M, M]);
+    rchart.clear();
+    rchart.hline(0, { color: "var(--axis)", dash: "", width: 1 });
+    if (isFinite(best.thr)) {
+      rchart.hline(best.thr, { color: "var(--text-secondary)", dash: "5 4", width: 1.2 });
+      rchart.hline(-best.thr, { color: "var(--text-secondary)", dash: "5 4", width: 1.2 });
+    }
+    for (let t = 0; t < T; t++) if (anom[t]) rchart.vline(t, { color: "var(--truth)", dash: "2 3", width: 1 });
+    rchart.line(out.map((v, t) => [t, v]), { color: "--series-1", width: 1.6 });
+    const pts = []; for (let t = 0; t < T; t++) if (flagged(t)) pts.push([t, out[t]]);
+    rchart.points(pts, { color: "--series-2", r: 3.6, top: true });
+    rchart.hover((x) => {
+      const t = Math.round(x); if (t < HALF || t >= T - HALF) return null;
+      return { x: t, html: "<b>день " + t + " (" + DAYS[t % 7] + ")</b><br>отклик: " + UI.num(out[t], 0) + (isFinite(best.thr) ? "<br>порог: ±" + UI.num(best.thr, 0) : "") + (anom[t] ? "<br>аномалия" : "") };
+    });
+  }
+
+  makeData();
+  draw();
+})();
+</script>
+</body>
+</html>

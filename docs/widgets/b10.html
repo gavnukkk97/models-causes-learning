@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Б10. Гауссовский процесс — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+<style>
+  .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Б10. Гауссовский процесс</h1>
+  <p class="lead">Какую цену ставить на страховку, если проверили лишь несколько? Модель не знает формулы спроса, она знает только, что при близких ценах спрос похож. Насколько похож — решаете вы.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div class="controls" id="buttons"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div class="pair">
+      <div id="demand"></div>
+      <div id="profit"></div>
+    </div>
+    <div id="legend"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Поставьте длину 40 ₽, потом 900 ₽. Когда кривая гонится за каждой точкой, а когда не замечает изгиб? Где при этом полоса уже?<br>
+      2. Оставьте 3 проверенные цены. Где полоса шире всего и что происходит с распределением лучшей цены?<br>
+      3. Уменьшите число клиентов на цену до 50 и несколько раз нажмите «Новый тест». Как часто цена с лучшим результатом совпадает с выбором модели?
+    </div>
+    <p class="note" style="margin-top:10px">Данные синтетические, истинный спрос тот же, что в уроке; себестоимость страховки 140 ₽. Полоса — 89% интервал при выбранном ядре. Столбики на правом графике — у какой доли из 400 случайных кривых максимум прибыли приходится на эту цену. Кнопка «Подобрать ядро» ищет размах и длину с наибольшим правдоподобием данных и априором из практики; в уроке вместо этого кривые усредняются по всем ядрам.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "Б10", lesson: "course/tracks/bayes/lesson-b10.md" });
+
+  const COST = 140, MEAN = -2, SHIFT2 = 1.5 * 1.5, LO = 290, HI = 1190, STEP = 20, DRAWS = 400, Z = 1.598;
+  const GRID = []; for (let p = LO; p <= HI; p += STEP) GRID.push(p);
+  const G = GRID.length;
+  const logistic = (x) => 1 / (1 + Math.exp(-x)), logit = (p) => Math.log(p / (1 - p));
+  const truth = (p) => -1.35 - 0.0014 * (p - 290) - 0.9 * logistic((p - 620) / 70);
+  const TRUE_PROFIT = GRID.map((p) => (p - COST) * logistic(truth(p)));
+  const profitAt = (p) => (p - COST) * logistic(truth(p));
+
+  // одни и те же случайные числа при каждом движении ползунка, чтобы кривые менялись плавно
+  const zr = UI.rng(11), NOISE = Array.from({ length: DRAWS }, () => Float64Array.from({ length: G }, () => zr.normal()));
+
+  let seed = 7, data = null;
+
+  function test(J, n) {
+    const r = UI.rng(seed * 1000 + J), out = [];
+    for (let j = 0; j < J; j++) {
+      const x = LO + ((HI - LO) * j) / (J - 1), p = logistic(truth(x)); let k = 0;
+      for (let i = 0; i < n; i++) if (r.uniform() < p) k++;
+      const ph = (k + 0.5) / (n + 1);
+      out.push({ x, k, n, share: k / n, y: logit(ph), v: 1 / (n * ph * (1 - ph)) });
+    }
+    return out;
+  }
+
+  function cholesky(A) {
+    const n = A.length, L = Array.from({ length: n }, () => new Float64Array(n));
+    for (let i = 0; i < n; i++) for (let j = 0; j <= i; j++) {
+      let s = A[i][j]; for (let k = 0; k < j; k++) s -= L[i][k] * L[j][k];
+      if (i === j) L[i][i] = Math.sqrt(Math.max(s, 1e-10)); else L[i][j] = s / L[j][j];
+    }
+    return L;
+  }
+  function solveL(L, b) {
+    const n = b.length, x = new Float64Array(n);
+    for (let i = 0; i < n; i++) { let s = b[i]; for (let k = 0; k < i; k++) s -= L[i][k] * x[k]; x[i] = s / L[i][i]; }
+    return x;
+  }
+
+  const kern = (a, b, s, l) => s * s * Math.exp(-0.5 * ((a - b) / l) ** 2) + SHIFT2;
+  const gram = (s, l) => data.map((p, i) => data.map((q, j) => kern(p.x, q.x, s, l) + (i === j ? p.v : 0)));
+
+  function posterior(s, l) {
+    const L = cholesky(gram(s, l)), u = solveL(L, data.map((p) => p.y - MEAN));
+    const W = GRID.map((g) => solveL(L, data.map((p) => kern(g, p.x, s, l))));
+    const mean = W.map((w) => { let m = MEAN; for (let i = 0; i < w.length; i++) m += w[i] * u[i]; return m; });
+    const cov = GRID.map((a, i) => GRID.map((b, j) => { let c = kern(a, b, s, l); for (let k = 0; k < data.length; k++) c -= W[i][k] * W[j][k]; return c + (i === j ? 1e-6 : 0); }));
+    return { mean, cov };
+  }
+
+  function logPost(s, l) {
+    const L = cholesky(gram(s, l)), u = solveL(L, data.map((p) => p.y - MEAN));
+    let v = 0; for (let i = 0; i < u.length; i++) v -= 0.5 * u[i] * u[i] + Math.log(L[i][i]);
+    return v - 0.5 * s * s - 0.5 * (Math.log(l / 250) / 0.6) ** 2;
+  }
+
+  // ---------- управление ----------
+  const controls = document.getElementById("controls"), buttons = document.getElementById("buttons");
+  const len = UI.slider(controls, { label: "Длина ядра, ₽", min: 40, max: 900, step: 20, value: 400, format: (v) => UI.num(v, 0), onInput: draw });
+  const amp = UI.slider(controls, { label: "Размах ядра", min: 0.1, max: 1.5, step: 0.1, value: 0.7, format: (v) => UI.num(v, 1), onInput: draw });
+  const cnt = UI.slider(controls, { label: "Проверено цен", min: 2, max: 19, step: 1, value: 10, format: (v) => UI.num(v, 0), onInput: renew });
+  const cli = UI.slider(controls, { label: "Клиентов на цену", min: 50, max: 1500, step: 50, value: 400, format: (v) => UI.num(v, 0), onInput: renew });
+  UI.button(buttons, { label: "Новый тест", primary: true, onClick: () => { seed++; renew(); } });
+  UI.button(buttons, { label: "Подобрать ядро", onClick: () => {
+    let best = -Infinity, s0 = 0.7, l0 = 400;
+    for (let s = 0.1; s < 1.55; s += 0.1) for (let l = 40; l <= 900; l += 20) { const v = logPost(s, l); if (v > best) { best = v; s0 = s; l0 = l; } }
+    amp.set(s0.toFixed(1)); len.set(l0); draw();
+  } });
+  const showTruth = UI.check(buttons, { label: "Показать истину", checked: false, onChange: draw });
+  const showCurves = UI.check(buttons, { label: "Показать 8 кривых", checked: false, onChange: draw });
+
+  const stats = UI.stats(document.getElementById("stats"), [
+    { key: "gp", label: "Выбор модели" }, { key: "gpt", label: "Прибыль с показа на деле" },
+    { key: "raw", label: "Лучшая из проверенных" }, { key: "rawt", label: "Прибыль с показа на деле" },
+  ]);
+  const size = { width: 540, height: 430 };
+  const chD = UI.chart(document.getElementById("demand"), Object.assign({}, size, { title: "Спрос: доля купивших", x: { domain: [LO - 20, HI + 20], label: "цена страховки, ₽" }, y: { domain: [0, 0.4], format: (v) => UI.num(v * 100, 0) + "%" } }));
+  const chP = UI.chart(document.getElementById("profit"), Object.assign({}, size, { title: "Прибыль с одного показа, ₽", x: { domain: [LO - 20, HI + 20], label: "цена страховки, ₽" }, y: { domain: [0, 100] } }));
+  const legend = document.getElementById("legend");
+
+  function renew() { data = test(cnt.get(), cli.get()); draw(); }
+
+  function draw() {
+    const { mean, cov } = posterior(amp.get(), len.get()), L = cholesky(cov);
+    const sd = cov.map((row, i) => Math.sqrt(Math.max(row[i], 0)));
+    const curves = NOISE.map((z) => { const c = new Float64Array(G); for (let i = 0; i < G; i++) { let v = mean[i]; for (let k = 0; k <= i; k++) v += L[i][k] * z[k]; c[i] = logistic(v); } return c; });
+    const avg = GRID.map((_, i) => { let s = 0; for (const c of curves) s += c[i]; return s / DRAWS; });
+    const wins = new Float64Array(G);
+    for (const c of curves) { let b = 0, bv = -1; for (let i = 0; i < G; i++) { const v = (GRID[i] - COST) * c[i]; if (v > bv) { bv = v; b = i; } } wins[b] += 1 / DRAWS; }
+    const profit = avg.map((a, i) => (GRID[i] - COST) * a);
+    let pick = 0; profit.forEach((v, i) => { if (v > profit[pick]) pick = i; });
+    let raw = data[0]; data.forEach((d) => { if ((d.x - COST) * d.share > (raw.x - COST) * raw.share) raw = d; });
+
+    const lo = GRID.map((g, i) => [g, logistic(mean[i] - Z * sd[i])]), hi = GRID.map((g, i) => [g, logistic(mean[i] + Z * sd[i])]);
+    const top = Math.max(...data.map((d) => d.share), ...hi.map((p) => Math.min(p[1], 0.6)));
+    chD.setY([0, Math.max(0.3, Math.ceil(top * 10) / 10)]); chD.clear();
+    const clip = (pts, m) => pts.map((p) => [p[0], Math.min(p[1], m)]);
+    const dm = chD.y.domain[1], pm = 100; chP.setY([0, pm]); chP.clear();
+    const money = (pts) => clip(pts.map((p) => [p[0], (p[0] - COST) * p[1]]), pm);
+    chD.band(clip(lo, dm), clip(hi, dm), { color: "var(--series-1)", opacity: 0.18 });
+    chP.band(money(lo), money(hi), { color: "var(--series-1)", opacity: 0.18 });
+    const mw = Math.max(...wins);
+    GRID.forEach((g, i) => { if (wins[i] > 0) chP.rect(g - 8, 0, g + 8, (18 * wins[i]) / mw, { color: "var(--series-3)", opacity: 0.75 }); });
+    if (showCurves.get()) curves.slice(0, 8).forEach((c) => {
+      const pts = GRID.map((g, i) => [g, c[i]]);
+      chD.line(clip(pts, dm), { color: "var(--series-1)", width: 1, opacity: 0.55 }); chP.line(money(pts), { color: "var(--series-1)", width: 1, opacity: 0.55 });
+    });
+    chD.line(GRID.map((g, i) => [g, avg[i]]), { color: "var(--series-1)", width: 2.4 });
+    chP.line(GRID.map((g, i) => [g, profit[i]]), { color: "var(--series-1)", width: 2.4 });
+    if (showTruth.get()) {
+      chD.line(GRID.map((g) => [g, logistic(truth(g))]), { color: "var(--truth)", dash: "6 4", width: 1.8 });
+      chP.line(GRID.map((g, i) => [g, TRUE_PROFIT[i]]), { color: "var(--truth)", dash: "6 4", width: 1.8 });
+    }
+    chD.points(data.map((d) => [d.x, d.share]), { color: "var(--series-2)", r: 4.5 });
+    chP.points(data.map((d) => [d.x, Math.min(pm, (d.x - COST) * d.share)]), { color: "var(--series-2)", r: 4.5 });
+    chP.vline(GRID[pick], { color: "var(--series-1)", dash: "3 3" });
+
+    stats.set("gp", UI.num(GRID[pick], 0) + " ₽"); stats.set("gpt", UI.num(profitAt(GRID[pick]), 1) + " ₽");
+    stats.set("raw", UI.num(raw.x, 0) + " ₽"); stats.set("rawt", UI.num(profitAt(raw.x), 1) + " ₽");
+
+    const near = (x) => Math.max(0, Math.min(G - 1, Math.round((x - LO) / STEP)));
+    chD.hover((x) => { const i = near(x); return { x: GRID[i], html: `цена ${UI.num(GRID[i], 0)} ₽<br>спрос ${UI.num(avg[i] * 100, 1)}%<br>89%: ${UI.num(lo[i][1] * 100, 1)}…${UI.num(hi[i][1] * 100, 1)}%` }; });
+    chP.hover((x) => { const i = near(x); return { x: GRID[i], html: `цена ${UI.num(GRID[i], 0)} ₽<br>прибыль ${UI.num(profit[i], 1)} ₽<br>лучшая у ${UI.num(wins[i] * 100, 0)}% кривых` }; });
+    legend.innerHTML = "";
+    const items = [{ label: "модель, 89% интервал", color: "var(--series-1)" }, { label: "результат теста", color: "var(--series-2)", kind: "dot" }, { label: "где лучшая цена", color: "var(--series-3)", kind: "area" }];
+    if (showTruth.get()) items.push({ label: "истина", color: "var(--truth)", kind: "dash" });
+    UI.legend(legend, items);
+  }
+
+  renew();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Б7. Логит и логарифм: эффект в единицах бизнеса — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>Б7. Логит и логарифм: эффект в единицах бизнеса</h1>
+  <p class="lead">Коэффициент β в GLM постоянен на шкале связи — логита для долей, логарифма для счётчиков. В процентных пунктах и в бронях тот же β даёт разный эффект в зависимости от базы. Двигайте базу и β и смотрите, во что превращается коэффициент.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div class="controls" id="sliders"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="curve"></div>
+    <div id="legend"></div>
+  </div>
+
+  <div class="card">
+    <div id="effect"></div>
+    <p class="note" id="effnote"></p>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Поставьте базовую долю 5% и β = 0,8, затем передвиньте базу до 50%, не трогая β. Во сколько раз вырос эффект в п.п.?<br>
+      2. Выберите пример «+30 дней глубины» и переключайте тарифы. Почему эффект в п.п. разный, хотя β один?<br>
+      3. Переключитесь на логарифм и пример «акция ×1,27». При каком базовом числе броней в день акция даёт +1 бронь?
+    </div>
+    <p class="note" style="margin-top:10px">Примеры — оценки из практики урока Б7 (средние апостериора): вероятность отмены при глубине 30 дней по тарифам, β глубины = 0,31 за 30 дней, логит «гибкий − стандартный» = 0,63; акция «Скидка дня» — ×1,27 при базе 1,57 брони в будний день. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "Б7", lesson: "course/tracks/bayes/lesson-b7.md" });
+
+  const EXAMPLES = {
+    own: { label: "свои значения" },
+    lead_nr: { label: "+30 дней глубины: невозвратный", link: "logit", base: 0.041, beta: 0.31 },
+    lead_std: { label: "+30 дней глубины: стандартный", link: "logit", base: 0.171, beta: 0.31 },
+    lead_flex: { label: "+30 дней глубины: гибкий", link: "logit", base: 0.279, beta: 0.31 },
+    flex: { label: "гибкий вместо стандартного", link: "logit", base: 0.171, beta: 0.63 },
+    promo: { label: "акция ×1,27 (брони отеля в день)", link: "log", base: 1.57, beta: Math.log(1.27) },
+  };
+  const state = { link: "logit", base: 0.05, beta: 0.8, ex: "own" };
+  const LIM = { logit: { min: 0.01, max: 0.99, step: 0.005 }, log: { min: 0.1, max: 20, step: 0.01 } };
+
+  /* ---------- элементы управления ---------- */
+  const ctl = UI.$("#controls");
+  const linkSel = UI.select(ctl, {
+    label: "Шкала связи", value: state.link,
+    options: [{ value: "logit", label: "логит — доли (отмены, конверсии)" }, { value: "log", label: "логарифм — счётчики (брони в день)" }],
+    onChange: (v) => { setLink(v); state.ex = "own"; exSel.set("own"); draw(); },
+  });
+  const exSel = UI.select(ctl, {
+    label: "Пример из урока", value: "own",
+    options: Object.keys(EXAMPLES).map((k) => ({ value: k, label: EXAMPLES[k].label })),
+    onChange: (v) => {
+      state.ex = v;
+      const e = EXAMPLES[v];
+      if (e.link) { setLink(e.link); linkSel.set(e.link); state.base = e.base; state.beta = e.beta; baseSl.set(e.base); betaSl.set(e.beta); }
+      draw();
+    },
+  });
+  const sl = UI.$("#sliders");
+  const baseSl = UI.slider(sl, {
+    label: "База", min: LIM.logit.min, max: LIM.logit.max, step: LIM.logit.step, value: state.base,
+    format: (v) => (state.link === "logit" ? UI.pct(v, 1) : UI.num(v, 2) + " в день"),
+    onInput: (v) => { state.base = v; state.ex = "own"; exSel.set("own"); draw(); },
+  });
+  const betaSl = UI.slider(sl, {
+    label: "β на шкале связи", min: -2, max: 2, step: 0.01, value: state.beta, format: (v) => UI.signed(v, 2),
+    onInput: (v) => { state.beta = v; state.ex = "own"; exSel.set("own"); draw(); },
+  });
+
+  function setLink(v) {
+    state.link = v;
+    const l = LIM[v];
+    baseSl.input.min = l.min; baseSl.input.max = l.max; baseSl.input.step = l.step;
+    if (v === "logit" && state.base > l.max) state.base = 0.2;   // из счётчиков в доли
+    if (v === "log" && state.base < 0.5) state.base = 2;         // из долей в счётчики
+    baseSl.set(state.base);
+  }
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "base", label: "База" },
+    { key: "new", label: "После сдвига на β" },
+    { key: "abs", label: "Эффект в единицах бизнеса" },
+    { key: "rel", label: "Относительный эффект" },
+    { key: "ratio", label: "Отношение шансов" },
+  ]);
+
+  const curve = UI.chart(UI.$("#curve"), {
+    height: 320, title: "Обратная функция связи: линейный предиктор → параметр",
+    x: { domain: [-6, 6], label: "линейный предиктор α + β·x" }, y: { domain: [0, 1] },
+  });
+  UI.legend(UI.$("#legend"), [
+    { label: "обратная функция связи", color: "var(--context)", kind: "line" },
+    { label: "база", color: "var(--series-1)", kind: "dot" },
+    { label: "после сдвига на β", color: "var(--series-2)", kind: "dot" },
+  ]);
+  const effect = UI.chart(UI.$("#effect"), {
+    height: 280, title: "Эффект того же β при разной базе",
+    x: { domain: [0, 1] }, y: { domain: [0, 0.2] },
+  });
+
+  const inv = (z) => (state.link === "logit" ? UI.logistic(z) : Math.exp(z));
+  const fwd = (v) => (state.link === "logit" ? UI.logit(v) : Math.log(v));
+  const fmtVal = (v) => (state.link === "logit" ? UI.pct(v, 1) : UI.num(v, 2));
+  const fmtEff = (d) => (state.link === "logit" ? UI.signed(100 * d, 1, " п.п.") : UI.signed(d, 2, " в день"));
+
+  function draw() {
+    const logit = state.link === "logit";
+    const z0 = fwd(state.base), z1 = z0 + state.beta;
+    const v0 = state.base, v1 = inv(z1), d = v1 - v0;
+
+    stats.set("base", fmtVal(v0));
+    stats.set("new", fmtVal(v1));
+    stats.set("abs", fmtEff(d));
+    stats.set("rel", UI.signed(100 * (v1 / v0 - 1), 0, "%"));
+    stats.set("ratio", (logit ? "шансы ×" : "частота ×") + UI.num(Math.exp(state.beta), 2));
+    document.querySelectorAll(".stat .k")[4].textContent = logit ? "Отношение шансов" : "Отношение частот";
+
+    /* Кривая обратной связи */
+    const zs = logit ? [-6, 6] : [Math.log(0.05), Math.log(30)];
+    const zlo = Math.min(zs[0], z0 - 0.5, z1 - 0.5), zhi = Math.max(zs[1], z0 + 0.5, z1 + 0.5);
+    const grid = UI.linspace(zlo, zhi, 300);
+    const ymax = logit ? 1 : Math.max(v0, v1) * 1.25 + 0.5;
+    curve.setX([zlo, zhi]);
+    curve.setY([0, ymax]);
+    curve.y.format = logit ? (v) => UI.pct(v, 0) : null;
+    curve.clear();
+    curve.line(grid.map((z) => [z, inv(z)]).filter((p) => p[1] <= ymax), { color: "--context", width: 2.5 });
+    curve.line([[z0, 0], [z0, v0], [zlo, v0]], { color: "--series-1", width: 1, dash: "4 4" });
+    curve.line([[z1, 0], [z1, v1], [zlo, v1]], { color: "--series-2", width: 1, dash: "4 4" });
+    curve.rect(zlo, Math.min(v0, v1), zlo + (zhi - zlo) * 0.03, Math.max(v0, v1), { color: "--series-2", opacity: 0.6 });
+    curve.points([[z0, v0]], { r: 6, color: "--series-1", top: true });
+    curve.points([[z1, v1]], { r: 6, color: "--series-2", top: true });
+    curve.text(zlo + (zhi - zlo) * 0.04, (v0 + v1) / 2, fmtEff(d), { dx: 4, dy: 4 });
+    curve.text(Math.max(z0, z1), Math.min(v0, v1), "β = " + UI.signed(state.beta, 2) + " по горизонтали", { dx: 10, dy: 16, cls: "dlabel secondary" });
+    curve.hover((z) => {
+      if (z < zlo || z > zhi) return null;
+      return { x: z, html: "<b>α + β·x = " + UI.num(z, 2) + "</b><br>" + (logit ? "доля: " : "среднее в день: ") + fmtVal(inv(z)) };
+    });
+
+    /* Эффект при разной базе */
+    const bases = logit ? UI.linspace(0.005, 0.995, 300) : UI.linspace(0.1, 20, 300);
+    const effs = bases.map((b) => inv(fwd(b) + state.beta) - b);
+    const scale = logit ? 100 : 1;
+    const emin = Math.min(0, ...effs.map((e) => e * scale)), emax = Math.max(0, ...effs.map((e) => e * scale));
+    const pad = (emax - emin) * 0.12 || 1;
+    effect.setX(logit ? [0, 1] : [0, 20]);
+    effect.setY([emin - (emin < 0 ? pad : 0), emax + (emax > 0 ? pad : 0)]);
+    effect.x.format = logit ? (v) => UI.pct(v, 0) : null;
+    effect.x.label = logit ? "базовая доля" : "базовое число броней в день";
+    effect.y.label = logit ? "эффект, п.п." : "эффект, брони в день";
+    effect.clear();
+    effect.hline(0, { color: "var(--context)", dash: "", width: 1 });
+    effect.line(bases.map((b, i) => [b, effs[i] * scale]), { color: "--series-2", width: 2.5 });
+    effect.points([[v0, d * scale]], { r: 6, color: "--series-1", top: true });
+    effect.text(v0, d * scale, "ваша база", { dx: 10, dy: -8 });
+    effect.hover((b) => {
+      if (b < bases[0] || b > bases[bases.length - 1]) return null;
+      const e = inv(fwd(b) + state.beta) - b;
+      return { x: b, html: "<b>база " + fmtVal(b) + "</b><br>эффект: " + fmtEff(e) };
+    });
+    UI.$("#effnote").textContent = logit
+      ? "На шкале логита β одинаков при любой базе, а в п.п. эффект максимален в середине шкалы и стремится к нулю у краёв."
+      : "На логарифмической шкале эффект мультипликативный: относительный рост одинаков, а в штуках он пропорционален базе.";
+  }
+
+  draw();
+})();
+</script>
+</body>
+</html>

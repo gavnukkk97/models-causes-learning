@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Н6. Ломаная из ReLU — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>Н6. Ломаная из ReLU</h1>
+  <p class="lead">Кривая спроса на тур «Сочи на выходные»: сколько броней в неделю при разной цене. Модель — база плюс сумма кусочков a · ReLU(x − c): каждый кусочек ломает кривую в точке c и меняет наклон на a. Добавляйте кусочки, двигайте изломы, подбирайте наклоны по данным или обучите всё как сеть — тогда изломы будут двигаться сами.</p>
+
+  <div class="card">
+    <div class="controls" id="row1"></div>
+    <div class="controls" id="row2"></div>
+    <div class="controls" id="row3"></div>
+    <div class="controls" id="buttons"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="fit"></div>
+    <div id="legend1"></div>
+  </div>
+
+  <div class="card">
+    <div id="pieces"></div>
+    <div id="legend2"></div>
+    <p class="note">Каждая серая линия — один кусочек a · ReLU(x − c): ноль до излома, прямая после. Сумма базы и всех кусочков — синяя кривая на графике выше.</p>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Начните с одного кусочка и добавляйте по одному (наклоны подбираются по данным сами). Сколько кусочков нужно, чтобы RMSE до истинной кривой стала меньше 3?<br>
+      2. Выберите кусочек и двигайте его излом. Почему кривая меняется только справа от излома?<br>
+      3. Поставьте 8 кусочков и нажмите «Обучить как сеть». Куда сами переезжают изломы?
+    </div>
+    <p class="note" style="margin-top:10px">240 недель с разной ценой; спрос — пуассоновский шум вокруг истинной кривой (дешевле ≈ 32 тыс. ₽ тур раскупают целиком, 60 мест). Данные синтетические, как в практике урока, но сгенерированы в браузере.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "Н6", lesson: "course/tracks/nn/lesson-n6.md" });
+
+  const X0 = 18, X1 = 62, CAP = 60;
+  const trueDemand = (p) => Math.min(CAP, 7 + 75 / (1 + Math.exp((p - 35) / 2.8)));
+  const relu = (z) => (z > 0 ? z : 0);
+
+  // Данные: 240 недель, цена равномерно 18–62 тыс. ₽, спрос — пуассоновский
+  const rng = UI.rng(6);
+  const data = [];
+  for (let i = 0; i < 240; i++) {
+    const p = X0 + (X1 - X0) * rng.uniform();
+    data.push([p, Math.min(CAP, rng.poisson(trueDemand(p)))]);
+  }
+  const grid = UI.linspace(X0, X1, 441);
+
+  const state = { v0: 60, s0: 0, pieces: [], sel: 0, showTruth: true, training: false, steps: 0 };
+
+  function f(x) {
+    let y = state.v0 + state.s0 * (x - X0);
+    for (const pc of state.pieces) y += pc.a * relu(x - pc.c);
+    return y;
+  }
+  const rmseData = () => Math.sqrt(UI.mean(data.map((d) => (f(d[0]) - d[1]) ** 2)));
+  const rmseTruth = () => Math.sqrt(UI.mean(grid.map((x) => (f(x) - trueDemand(x)) ** 2)));
+
+  /* Наклоны по данным при заданных изломах: МНК через нормальные уравнения */
+  function fitSlopes() {
+    const K = state.pieces.length, P = K + 2;
+    const A = Array.from({ length: P }, () => new Array(P).fill(0)), bvec = new Array(P).fill(0);
+    data.forEach(([x, y]) => {
+      const row = [1, x - X0].concat(state.pieces.map((pc) => relu(x - pc.c)));
+      for (let i = 0; i < P; i++) { bvec[i] += row[i] * y; for (let j = 0; j < P; j++) A[i][j] += row[i] * row[j]; }
+    });
+    for (let i = 0; i < P; i++) A[i][i] += 1e-6;
+    // Гаусс с выбором ведущего элемента
+    for (let c = 0; c < P; c++) {
+      let piv = c;
+      for (let r = c + 1; r < P; r++) if (Math.abs(A[r][c]) > Math.abs(A[piv][c])) piv = r;
+      [A[c], A[piv]] = [A[piv], A[c]]; [bvec[c], bvec[piv]] = [bvec[piv], bvec[c]];
+      for (let r = c + 1; r < P; r++) {
+        const k = A[r][c] / A[c][c];
+        for (let j = c; j < P; j++) A[r][j] -= k * A[c][j];
+        bvec[r] -= k * bvec[c];
+      }
+    }
+    const sol = new Array(P).fill(0);
+    for (let r = P - 1; r >= 0; r--) {
+      let s = bvec[r];
+      for (let j = r + 1; j < P; j++) s -= A[r][j] * sol[j];
+      sol[r] = s / A[r][r];
+    }
+    state.v0 = sol[0]; state.s0 = sol[1];
+    state.pieces.forEach((pc, i) => { pc.a = sol[i + 2]; });
+  }
+
+  function layout(K) {
+    state.pieces = [];
+    for (let k = 1; k <= K; k++) state.pieces.push({ c: X0 + ((X1 - X0) * k) / (K + 1), a: 0 });
+    state.sel = Math.min(state.sel, Math.max(0, K - 1));
+    fitSlopes();
+  }
+
+  /* ---------- обучение как сеть: Adam по всем параметрам, включая изломы ---------- */
+  let adam = null;
+  function adamInit() {
+    const n = 2 + 2 * state.pieces.length;
+    adam = { m: new Array(n).fill(0), s: new Array(n).fill(0), t: 0 };
+  }
+  function trainSteps(nSteps) {
+    const lr = 0.05, b1 = 0.9, b2 = 0.999, K = state.pieces.length;
+    for (let it = 0; it < nSteps; it++) {
+      const g = new Array(2 + 2 * K).fill(0);
+      for (const [x, y] of data) {
+        const r = (2 * (f(x) - y)) / data.length;
+        g[0] += r; g[1] += r * (x - X0);
+        state.pieces.forEach((pc, k) => {
+          if (x > pc.c) { g[2 + k] += r * (x - pc.c); g[2 + K + k] += -r * pc.a; }
+        });
+      }
+      adam.t += 1;
+      const upd = (i) => {
+        adam.m[i] = b1 * adam.m[i] + (1 - b1) * g[i];
+        adam.s[i] = b2 * adam.s[i] + (1 - b2) * g[i] * g[i];
+        return (lr * (adam.m[i] / (1 - Math.pow(b1, adam.t)))) / (Math.sqrt(adam.s[i] / (1 - Math.pow(b2, adam.t))) + 1e-8);
+      };
+      state.v0 -= upd(0); state.s0 -= upd(1);
+      state.pieces.forEach((pc, k) => {
+        pc.a -= upd(2 + k);
+        pc.c = Math.max(X0 - 8, Math.min(X1 + 8, pc.c - upd(2 + K + k)));
+      });
+      state.steps += 1;
+    }
+  }
+
+  /* ---------- элементы управления ---------- */
+  const row1 = UI.$("#row1"), row2 = UI.$("#row2"), row3 = UI.$("#row3");
+  const kCtl = UI.slider(row1, { label: "Кусочков ReLU", min: 0, max: 10, step: 1, value: 3, onInput: (v) => { stopTraining(); layout(v); rebuildSelect(); syncPieceCtl(); draw(); } });
+  const truthCtl = UI.check(row1, { label: "показать истинную кривую", checked: true, onChange: (v) => { state.showTruth = v; draw(); } });
+
+  let selCtl = null;
+  const selBox = UI.el("div", { class: "control" });
+  row2.appendChild(selBox);
+  function rebuildSelect() {
+    selBox.innerHTML = "";
+    const K = state.pieces.length;
+    if (!K) { selBox.appendChild(UI.el("label", { text: "Кусочков нет — добавьте ползунком выше" })); return; }
+    selCtl = UI.select(selBox, {
+      label: "Кусочек", value: state.sel,
+      options: state.pieces.map((_, i) => ({ value: i, label: "№ " + (i + 1) })),
+      onChange: (v) => { state.sel = Number(v); syncPieceCtl(); draw(); },
+    });
+    selBox.firstChild.style.flex = "1 1 auto";
+  }
+  const cCtl = UI.slider(row2, { label: "Излом c, тыс. ₽", min: X0, max: X1, step: 0.1, value: 30, format: (v) => UI.num(v, 1), onInput: (v) => { if (state.pieces[state.sel]) { state.pieces[state.sel].c = v; draw(); } } });
+  const aCtl = UI.slider(row2, { label: "Изменение наклона a", min: -8, max: 8, step: 0.05, value: 0, format: (v) => UI.num(v, 2), onInput: (v) => { if (state.pieces[state.sel]) { state.pieces[state.sel].a = v; draw(); } } });
+  const v0Ctl = UI.slider(row3, { label: "База: спрос при 18 тыс. ₽", min: 0, max: 90, step: 0.5, value: state.v0, format: (v) => UI.num(v, 1), onInput: (v) => { state.v0 = v; draw(); } });
+  const s0Ctl = UI.slider(row3, { label: "База: начальный наклон", min: -4, max: 4, step: 0.05, value: state.s0, format: (v) => UI.num(v, 2), onInput: (v) => { state.s0 = v; draw(); } });
+
+  function syncPieceCtl() {
+    const pc = state.pieces[state.sel];
+    [cCtl, aCtl].forEach((c) => { c.input.disabled = !pc; c.el.style.opacity = pc ? 1 : 0.4; });
+    if (pc) { cCtl.set(Math.max(X0, Math.min(X1, pc.c))); aCtl.set(Math.max(-8, Math.min(8, pc.a))); }
+    v0Ctl.set(Math.max(0, Math.min(90, state.v0))); s0Ctl.set(Math.max(-4, Math.min(4, state.s0)));
+  }
+
+  const btns = UI.$("#buttons");
+  UI.button(btns, { label: "Подобрать наклоны по данным", primary: true, onClick: () => { stopTraining(); fitSlopes(); syncPieceCtl(); draw(); } });
+  const trainBtn = UI.button(btns, { label: "Обучить как сеть", onClick: () => toggleTraining() });
+  UI.button(btns, { label: "Сброс", onClick: () => { stopTraining(); state.sel = 0; kCtl.set(3); layout(3); rebuildSelect(); syncPieceCtl(); draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "rd", label: "RMSE по данным, броней" },
+    { key: "rt", label: "RMSE до истинной кривой" },
+    { key: "np", label: "Параметров модели" },
+    { key: "st", label: "Шагов обучения Adam" },
+  ]);
+
+  /* ---------- графики ---------- */
+  const fitChart = UI.chart(UI.$("#fit"), {
+    height: 360, title: "Спрос на тур: данные и модель",
+    x: { domain: [X0 - 1, X1 + 1], label: "цена тура, тыс. ₽" },
+    y: { domain: [-10, 75], label: "броней за неделю" },
+  });
+  UI.legend(UI.$("#legend1"), [
+    { label: "недели (данные)", color: "var(--context)", kind: "dot" },
+    { label: "модель: база + кусочки", color: "var(--series-1)", kind: "line" },
+    { label: "изломы; выбранный — оранжевый", color: "var(--series-2)", kind: "dot" },
+    { label: "истинная кривая", color: "var(--truth)", kind: "dash" },
+  ]);
+  const pcChart = UI.chart(UI.$("#pieces"), {
+    height: 260, title: "Кусочки по отдельности",
+    x: { domain: [X0 - 1, X1 + 1], label: "цена тура, тыс. ₽" },
+    y: { domain: [-100, 100], label: "вклад, броней" },
+  });
+  UI.legend(UI.$("#legend2"), [
+    { label: "база v₀ + s₀ · (x − 18)", color: "var(--series-1)", kind: "dash" },
+    { label: "кусочки a · ReLU(x − c)", color: "var(--context)", kind: "line" },
+    { label: "выбранный кусочек", color: "var(--series-2)", kind: "line" },
+  ]);
+
+  function draw() {
+    const K = state.pieces.length;
+    fitChart.clear();
+    fitChart.hline(CAP, { color: "var(--axis)", dash: "2 4", width: 1, label: "мест в туре: 60" });
+    fitChart.points(data.map((d) => [d[0], d[1]]), { color: "--context", r: 2.6, ring: 0, opacity: 0.8 });
+    if (state.showTruth) fitChart.line(grid.map((x) => [x, trueDemand(x)]), { color: "var(--truth)", dash: "6 5", width: 1.6 });
+    fitChart.line(grid.map((x) => [x, Math.max(-10, Math.min(75, f(x)))]), { color: "--series-1", width: 2.6 });
+    state.pieces.forEach((pc, i) => {
+      if (pc.c < X0 - 1 || pc.c > X1 + 1) return;
+      const yv = Math.max(-10, Math.min(75, f(pc.c)));
+      fitChart.points([[pc.c, yv]], { color: i === state.sel ? "--series-2" : "--series-1", r: i === state.sel ? 6 : 4.5, top: true });
+    });
+    fitChart.hover((x) => {
+      if (x < X0 || x > X1) return null;
+      return { x, html: "<b>цена " + UI.num(x, 1) + " тыс. ₽</b><br>модель: " + UI.num(f(x), 1) + " брони<br>истинная кривая: " + UI.num(trueDemand(x), 1) };
+    });
+
+    // Кусочки по отдельности
+    const base = grid.map((x) => [x, state.v0 + state.s0 * (x - X0)]);
+    const curves = state.pieces.map((pc) => grid.map((x) => [x, pc.a * relu(x - pc.c)]));
+    let lo = 0, hi = 0;
+    [base].concat(curves).forEach((c) => c.forEach((p) => { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); }));
+    const pad = Math.max(5, 0.08 * (hi - lo));
+    pcChart.setY([lo - pad, hi + pad]);
+    pcChart.clear();
+    pcChart.hline(0, { color: "var(--axis)", dash: "", width: 1 });
+    pcChart.line(base, { color: "--series-1", dash: "6 4", width: 2 });
+    curves.forEach((c, i) => { if (i !== state.sel) pcChart.line(c, { color: "--context", width: 1.6 }); });
+    if (curves[state.sel]) pcChart.line(curves[state.sel], { color: "--series-2", width: 2.6 });
+    pcChart.hover((x) => {
+      if (x < X0 || x > X1) return null;
+      const rows = state.pieces.map((pc, i) => "№ " + (i + 1) + ": " + UI.num(pc.a, 2) + " · ReLU(x − " + UI.num(pc.c, 1) + ") = " + UI.num(pc.a * relu(x - pc.c), 1));
+      return { x, html: "<b>цена " + UI.num(x, 1) + " тыс. ₽</b><br>база: " + UI.num(state.v0 + state.s0 * (x - X0), 1) + (rows.length ? "<br>" + rows.join("<br>") : "") };
+    });
+
+    stats.set("rd", UI.num(rmseData(), 2));
+    stats.set("rt", UI.num(rmseTruth(), 2));
+    stats.set("np", String(2 + 2 * K) + " (" + K + " " + (K === 1 ? "излом" : K >= 2 && K <= 4 ? "излома" : "изломов") + ")");
+    stats.set("st", UI.num(state.steps));
+  }
+
+  let raf = null;
+  function toggleTraining() {
+    if (state.training) { stopTraining(); return; }
+    if (!state.pieces.length) return;
+    state.training = true; trainBtn.textContent = "⏸ Остановить"; trainBtn.classList.add("primary");
+    adamInit(); state.steps = 0;
+    let last = performance.now();
+    const tick = (now) => {
+      if (!state.training) return;
+      // около 600 шагов в секунду при любой частоте кадров: обучение длится ~5 секунд
+      const n = Math.max(1, Math.min(40, Math.round(((now || performance.now()) - last) * 0.6)));
+      last = now || performance.now();
+      trainSteps(n);
+      syncPieceCtl(); draw();
+      if (state.steps >= 3000) { stopTraining(); return; }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+  }
+  function stopTraining() {
+    state.training = false; cancelAnimationFrame(raf);
+    trainBtn.textContent = "Обучить как сеть"; trainBtn.classList.remove("primary");
+  }
+
+  layout(3); rebuildSelect(); syncPieceCtl(); draw();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>П6. Кому давать промокод — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>П6. Кому давать промокод</h1>
+  <p class="lead">Промокод «−700 ₽ на отель» действует по-разному на новичков и постоянных клиентов. Меняйте базовые уровни броней и силу промокода в сегментах, выбирайте шкалу и смотрите, как меняется ответ на вопрос «есть ли разница в эффекте» и «кому давать».</p>
+
+  <div class="card">
+    <div class="controls" id="c1"></div>
+    <div class="controls" id="c2"></div>
+    <div class="controls" id="c3"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="scale"></div>
+    <p class="note">Эффект промокода в сегментах и в среднем по аудитории на выбранной шкале. Тонкая линия — «нет эффекта».</p>
+  </div>
+
+  <div class="card">
+    <div id="money"></div>
+    <div id="legend"></div>
+    <p class="note">Дополнительная прибыль на одного пользователя, которому дали промокод, при разной цене промокода. Маржа с брони 3 000 ₽; промокод оплачиваем с каждой брони, где он применён, — и с тех, что случились бы без него.</p>
+  </div>
+
+  <div class="card">
+    <div class="controls" id="c4"></div>
+    <div id="stats2"></div>
+    <div id="slices"></div>
+    <p class="note">Срезы: тест на 120 000 человек нарезан на части разного размера. Истинный эффект во всех срезах одинаков и равен среднему эффекту из блока выше (пунктир). Точки — оценки, линии — 95%-е интервалы без поправки на множественные сравнения.</p>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Включите «одинаковая сила промокода на шкале шансов» и переключайте шкалу. На какой шкале эффект у сегментов одинаков, а на какой — нет?<br>
+      2. Найдите цену промокода, при которой давать его постоянным перестаёт быть убыточно. Как она меняется, если постоянные без промокода бронируют реже?<br>
+      3. В блоке «Срезы» поставьте 60 срезов и нажмите «новая выборка» несколько раз. Насколько «лучший» срез обгоняет истину?
+    </div>
+    <p class="note" style="margin-top:10px">Сила промокода задаётся сдвигом на шкале логита: доля броней с промокодом = logistic(logit(без промокода) + сила). Значения по умолчанию — как в практике урока. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "П6", lesson: "course/tracks/causal/lesson-c6.md" });
+
+  const MARGIN = 3000, N_TOTAL = 120000;
+  const state = { p0n: 0.038, p0r: 0.187, tn: 0.6, tr: 0.1, same: false, price: 700, share: 0.6, scale: "rd", k: 60, seed: 1 };
+
+  const c1 = UI.$("#c1"), c2 = UI.$("#c2"), c3 = UI.$("#c3");
+  UI.slider(c1, { label: "Без промокода бронируют: новички", min: 0.01, max: 0.15, step: 0.001, value: state.p0n, format: (v) => UI.pct(v, 1), onInput: (v) => { state.p0n = v; draw(); } });
+  UI.slider(c1, { label: "Без промокода бронируют: постоянные", min: 0.05, max: 0.4, step: 0.001, value: state.p0r, format: (v) => UI.pct(v, 1), onInput: (v) => { state.p0r = v; draw(); } });
+  const sTn = UI.slider(c2, { label: "Сила промокода: новички", min: 0, max: 1.2, step: 0.05, value: state.tn, format: (v) => UI.num(v, 2), onInput: (v) => { state.tn = v; if (state.same) { state.tr = v; sTr.set(v); } draw(); } });
+  const sTr = UI.slider(c2, { label: "Сила промокода: постоянные", min: 0, max: 1.2, step: 0.05, value: state.tr, format: (v) => UI.num(v, 2), onInput: (v) => { state.tr = v; if (state.same) { state.tn = v; sTn.set(v); } draw(); } });
+  UI.check(c2, { label: "одинаковая сила промокода на шкале шансов", checked: false, onChange: (v) => { state.same = v; if (v) { state.tr = state.tn; sTr.set(state.tn); } draw(); } });
+  UI.slider(c3, { label: "Цена промокода", min: 0, max: 1500, step: 50, value: state.price, format: (v) => UI.num(v, 0) + " ₽", onInput: (v) => { state.price = v; draw(); } });
+  UI.slider(c3, { label: "Доля новичков в аудитории", min: 0, max: 1, step: 0.05, value: state.share, format: (v) => UI.pct(v, 0), onInput: (v) => { state.share = v; draw(); } });
+  UI.select(c3, {
+    label: "Шкала эффекта", value: state.scale,
+    options: [{ value: "rd", label: "разность рисков, п.п." }, { value: "rr", label: "отношение рисков" }, { value: "or", label: "отношение шансов" }],
+    onChange: (v) => { state.scale = v; draw(); },
+  });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "n", label: "Эффект у новичков" },
+    { key: "r", label: "Эффект у постоянных" },
+    { key: "all", label: "В среднем по аудитории" },
+    { key: "best", label: "Лучшая политика, на 100 000" },
+  ]);
+
+  const scaleChart = UI.chart(UI.$("#scale"), {
+    height: 250, title: "Эффект на выбранной шкале", margin: { l: 110 },
+    x: { domain: [0, 5], label: "эффект" }, y: { domain: [-0.6, 2.6], hide: true },
+  });
+  const money = UI.chart(UI.$("#money"), {
+    height: 300, title: "Доп. прибыль на пользователя в зависимости от цены промокода",
+    x: { domain: [0, 1500], label: "цена промокода, ₽", format: (v) => UI.num(v, 0) },
+    y: { domain: [-200, 100], label: "₽ на пользователя", format: (v) => UI.num(v, 0) },
+  });
+  UI.legend(UI.$("#legend"), [
+    { label: "новички", color: "var(--series-1)", kind: "line" },
+    { label: "постоянные", color: "var(--series-2)", kind: "line" },
+    { label: "все", color: "var(--context)", kind: "line" },
+  ]);
+
+  const c4 = UI.$("#c4");
+  UI.slider(c4, { label: "Число срезов", min: 2, max: 100, step: 1, value: state.k, onInput: (v) => { state.k = v; drawSlices(); } });
+  UI.button(c4, { label: "Новая выборка", primary: true, onClick: () => { state.seed += 1; drawSlices(); } });
+  const stats2 = UI.stats(UI.$("#stats2"), [
+    { key: "best", label: "«Лучший» срез: оценка" },
+    { key: "truth", label: "Истина в каждом срезе" },
+    { key: "neg", label: "Срезов с оценкой < 0" },
+    { key: "sig", label: "«Значимых» без поправки" },
+  ]);
+  const sl = UI.chart(UI.$("#slices"), {
+    height: 300, title: "Оценки эффекта в срезах, упорядочены",
+    x: { domain: [0, 61], hide: true }, y: { domain: [-5, 10], label: "эффект, п.п.", format: (v) => UI.num(v, 0) },
+  });
+
+  const L = UI.logistic, LG = UI.logit;
+  const odds = (p) => p / (1 - p);
+  function seg(p0, t) { const p1 = L(LG(p0) + t); return { p0, p1 }; }
+  function onScale(s) {
+    if (state.scale === "rd") return 100 * (s.p1 - s.p0);
+    if (state.scale === "rr") return s.p1 / s.p0;
+    return odds(s.p1) / odds(s.p0);
+  }
+  const fmtScale = (v) => (state.scale === "rd" ? UI.signed(v, 2, " п.п.") : UI.num(v, 2));
+  const profit = (s, price) => (MARGIN - price) * s.p1 - MARGIN * s.p0;
+
+  function mix() {
+    const n = seg(state.p0n, state.tn), r = seg(state.p0r, state.tr), w = state.share;
+    return { n, r, all: { p0: w * n.p0 + (1 - w) * r.p0, p1: w * n.p1 + (1 - w) * r.p1 } };
+  }
+
+  function draw() {
+    const m = mix();
+    const vn = onScale(m.n), vr = onScale(m.r), va = onScale(m.all);
+    stats.set("n", fmtScale(vn));
+    stats.set("r", fmtScale(vr));
+    stats.set("all", fmtScale(va));
+    const w = state.share, k = 100000;
+    const pol = [
+      { name: "никому", v: 0 },
+      { name: "всем", v: k * (w * profit(m.n, state.price) + (1 - w) * profit(m.r, state.price)) },
+      { name: "только новичкам", v: k * w * profit(m.n, state.price) },
+      { name: "только постоянным", v: k * (1 - w) * profit(m.r, state.price) },
+    ];
+    const best = pol.reduce((a, b) => (b.v > a.v ? b : a));
+    stats.set("best", best.name + ": " + UI.signed(best.v / 1000, 0, " тыс. ₽"));
+
+    // Шкала эффекта
+    const base = state.scale === "rd" ? 0 : 1;
+    const vals = [vn, vr, va];
+    const hi = Math.max(base + (state.scale === "rd" ? 1 : 0.2), Math.max.apply(null, vals) * 1.25);
+    const lo = Math.min(base, Math.min.apply(null, vals) * (state.scale === "rd" ? 1.25 : 0.95));
+    scaleChart.setX([state.scale === "rd" ? Math.min(0, lo) : Math.min(1, lo), hi]);
+    scaleChart.x.label = state.scale === "rd" ? "разность рисков, п.п." : state.scale === "rr" ? "отношение рисков" : "отношение шансов";
+    scaleChart.x.format = (v) => UI.num(v, state.scale === "rd" ? 1 : 2);
+    scaleChart.clear();
+    const names = ["новички", "постоянные", "в среднем"];
+    const cols = ["--series-1", "--series-2", "--context"];
+    vals.forEach((v, i) => {
+      const y = 2 - i;
+      scaleChart.rect(base, y - 0.28, v, y + 0.28, { color: cols[i], opacity: 0.9 });
+      scaleChart.text(scaleChart.x.domain[0], y, names[i], { anchor: "end", dx: -8, dy: 4 });
+      scaleChart.text(Math.max(v, base), y, fmtScale(v), { dx: 6, dy: 4 });
+    });
+    scaleChart.vline(base, { color: "var(--text-secondary)", dash: "", width: 1 });
+
+    // Деньги в зависимости от цены
+    const prices = UI.linspace(0, 1500, 61);
+    const ln = prices.map((p) => [p, profit(m.n, p)]);
+    const lr = prices.map((p) => [p, profit(m.r, p)]);
+    const la = prices.map((p) => [p, profit(m.all, p)]);
+    const ys = ln.concat(lr, la).map((q) => q[1]);
+    money.setY([Math.min(-50, Math.floor(Math.min.apply(null, ys) / 50) * 50), Math.max(50, Math.ceil(Math.max.apply(null, ys) / 50) * 50)]);
+    money.clear();
+    money.hline(0, { color: "var(--text-secondary)", dash: "", width: 1 });
+    money.line(la, { color: "--context", width: 2 });
+    money.line(ln, { color: "--series-1", width: 2.5 });
+    money.line(lr, { color: "--series-2", width: 2.5 });
+    money.vline(state.price, { color: "var(--text-secondary)", label: "цена " + UI.num(state.price, 0) + " ₽" });
+    money.points([[state.price, profit(m.n, state.price)], [state.price, profit(m.r, state.price)]].map((q, i) => [q[0], q[1], i ? "--series-2" : "--series-1"]), { r: 5, top: true });
+    money.hover((x) => {
+      if (x < 0 || x > 1500) return null;
+      const i = Math.round(x / 25);
+      return { x: prices[i], html: "<b>цена " + UI.num(prices[i], 0) + " ₽</b><br>новички: " + UI.signed(ln[i][1], 1, " ₽") + "<br>постоянные: " + UI.signed(lr[i][1], 1, " ₽") + "<br>все: " + UI.signed(la[i][1], 1, " ₽") };
+    });
+    drawSlices();
+  }
+
+  function drawSlices() {
+    const m = mix();
+    const p0 = m.all.p0, p1 = m.all.p1, truth = 100 * (p1 - p0);
+    const rng = UI.rng(1000 + state.seed);
+    // Размеры срезов: логнормальные веса, в сумме 120 000
+    const raw = []; for (let i = 0; i < state.k; i++) raw.push(Math.exp(rng.normal(0, 0.8)));
+    const tot = UI.sum(raw);
+    const est = raw.map((r) => {
+      const n = Math.max(150, Math.round((N_TOTAL * r) / tot)), h = Math.floor(n / 2);
+      const q1 = rng.binomial(h, p1) / h, q0 = rng.binomial(h, p0) / h;
+      const se = Math.sqrt((q1 * (1 - q1) + q0 * (1 - q0)) / h);
+      return { n, d: 100 * (q1 - q0), lo: 100 * (q1 - q0 - 1.96 * se), hi: 100 * (q1 - q0 + 1.96 * se), sig: Math.abs(q1 - q0) > 1.96 * se && se > 0 };
+    }).sort((a, b) => a.d - b.d);
+    const best = est[est.length - 1];
+    stats2.set("best", UI.signed(best.d, 1, " п.п.") + " (n = " + UI.num(best.n, 0) + ")");
+    stats2.set("truth", UI.signed(truth, 1, " п.п."));
+    stats2.set("neg", UI.num(est.filter((e) => e.d < 0).length, 0) + " из " + state.k);
+    stats2.set("sig", UI.num(est.filter((e) => e.sig).length, 0) + " из " + state.k);
+
+    const ylo = Math.min(-2, Math.floor(Math.min.apply(null, est.map((e) => e.lo)))), yhi = Math.max(4, Math.ceil(Math.max.apply(null, est.map((e) => e.hi))));
+    sl.setX([0, state.k + 1]);
+    sl.setY([ylo, yhi]);
+    sl.clear();
+    sl.hline(0, { color: "var(--text-secondary)", dash: "", width: 1 });
+    est.forEach((e, i) => sl.line([[i + 1, e.lo], [i + 1, e.hi]], { color: "--series-1", width: 1.6, opacity: 0.45 }));
+    sl.points(est.map((e, i) => [i + 1, e.d, i === est.length - 1 ? "--series-2" : "--series-1"]), { r: state.k > 70 ? 2.6 : 3.4, top: true });
+    sl.hline(truth, { color: "var(--truth)", dash: "6 5", label: "истина " + UI.signed(truth, 1, " п.п.") });
+    sl.hover((x) => {
+      const i = Math.round(x) - 1;
+      if (i < 0 || i >= est.length) return null;
+      const e = est[i];
+      return { x: i + 1, html: "<b>срез " + (i + 1) + " из " + est.length + "</b><br>n = " + UI.num(e.n, 0) + "<br>оценка: " + UI.signed(e.d, 2, " п.п.") + "<br>интервал: " + UI.num(e.lo, 1) + " … " + UI.num(e.hi, 1) + "<br>истина: " + UI.signed(truth, 2, " п.п.") };
+    });
+  }
+  draw();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Б8. Стягивание к среднему: рейтинг отелей — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>Б8. Стягивание к среднему: рейтинг отелей</h1>
+  <p class="lead">Доля положительных отзывов отеля с частичным заимствованием — это взвешенное среднее его собственной доли и средней доли по городу. Вес своих отзывов растёт с их числом, а скорость роста задаёт разброс отелей в городе. Меняйте число отзывов и разброс и смотрите, как оценки стягиваются к среднему.</p>
+
+  <div class="card">
+    <div class="controls" id="city"></div>
+    <div class="controls" id="hotel"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="weight"></div>
+    <div id="legend1"></div>
+  </div>
+
+  <div class="card">
+    <div id="hotels"></div>
+    <div id="legend2"></div>
+    <p class="note">30 отелей одного города с разным числом отзывов. Их отзывы не меняются — меняется только допущение о том, насколько отели в городе похожи друг на друга.</p>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Поставьте отелю 3 отзыва и долю 100%. Какая у него оценка с заимствованием? Сколько отзывов по 100% нужно, чтобы она превысила 95%?<br>
+      2. Уменьшайте разброс отелей в городе до 3 п.п. Что происходит со стрелками на нижнем графике и с «весом знания о городе»?<br>
+      3. Найдите число отзывов, при котором своя доля и средняя по городу весят одинаково. Как оно связано с разбросом?
+    </div>
+    <p class="note" style="margin-top:10px">Модель — бета-биномиальная: доли отелей города распределены как Beta со средним μ и стандартным отклонением «разброс», отзывы отеля — биномиальные. Оценка с заимствованием — среднее апостериора, (k + μκ) / (n + κ). В уроке та же идея реализована в PyMC на шкале логита. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "Б8", lesson: "course/tracks/bayes/lesson-b8.md" });
+
+  const state = { mu: 0.82, sd: 0.09, n: 3, share: 1.0 };
+  const NMAX = 500;
+  const LOGMAX = Math.log10(NMAX);
+
+  /* Фиксированные 30 отелей: истинные доли из Beta(μ = 82%, sd = 9 п.п.), отзывы — биномиальные */
+  const rng = UI.rng(8);
+  function betaSample(a, b) {
+    // сумма гамм через приближение Марсальи — Цана
+    const g = (k) => {
+      if (k < 1) return g(k + 1) * Math.pow(rng.uniform(), 1 / k);
+      const d = k - 1 / 3, c = 1 / Math.sqrt(9 * d);
+      for (;;) {
+        let x, v;
+        do { x = rng.normal(); v = 1 + c * x; } while (v <= 0);
+        v = v * v * v;
+        const u = rng.uniform();
+        if (Math.log(u) < 0.5 * x * x + d - d * v + d * Math.log(v)) return d * v;
+      }
+    };
+    const x = g(a), y = g(b);
+    return x / (x + y);
+  }
+  const kap0 = 0.82 * 0.18 / (0.09 * 0.09) - 1;
+  const HOTELS = [];
+  for (let j = 0; j < 30; j++) {
+    const n = Math.max(1, Math.min(400, Math.round(Math.exp(rng.normal(2.5, 1.3)))));
+    const p = betaSample(0.82 * kap0, 0.18 * kap0);
+    HOTELS.push({ n, k: rng.binomial(n, p), p });
+  }
+
+  /* ---------- элементы управления ---------- */
+  const cityBox = UI.$("#city");
+  UI.slider(cityBox, { label: "Средняя доля положительных в городе", min: 0.6, max: 0.95, step: 0.01, value: state.mu, format: (v) => UI.pct(v, 0), onInput: (v) => { state.mu = v; draw(); } });
+  UI.slider(cityBox, { label: "Разброс отелей в городе (sd доли)", min: 0.02, max: 0.2, step: 0.005, value: state.sd, format: (v) => UI.num(100 * v, 1) + " п.п.", onInput: (v) => { state.sd = v; draw(); } });
+  const hotelBox = UI.$("#hotel");
+  UI.slider(hotelBox, { label: "Отзывов у отеля", min: 1, max: 300, step: 1, value: state.n, onInput: (v) => { state.n = v; draw(); } });
+  UI.slider(hotelBox, { label: "Доля положительных в его отзывах", min: 0, max: 1, step: 0.01, value: state.share, format: (v) => UI.pct(v, 0), onInput: (v) => { state.share = v; draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "kappa", label: "Знание о городе весит как" },
+    { key: "w", label: "Вес своих отзывов" },
+    { key: "own", label: "Своя доля отеля" },
+    { key: "post", label: "С заимствованием" },
+    { key: "ci", label: "89%-й интервал" },
+  ]);
+
+  const logTicks = [1, 3, 10, 30, 100, 300].map((v) => Math.log10(v));
+  const fmtN = (v) => UI.num(Math.pow(10, v), 0);
+  const weight = UI.chart(UI.$("#weight"), {
+    height: 260, title: "Вес своих отзывов n / (n + κ)",
+    x: { domain: [0, LOGMAX], ticks: logTicks, format: fmtN, label: "отзывов у отеля (логарифмическая шкала)" },
+    y: { domain: [0, 1], format: (v) => UI.pct(v, 0) },
+  });
+  UI.legend(UI.$("#legend1"), [
+    { label: "вес своих отзывов", color: "var(--series-1)", kind: "line" },
+    { label: "ваш отель", color: "var(--series-2)", kind: "dot" },
+    { label: "κ: половина на половину", color: "var(--text-secondary)", kind: "dash" },
+  ]);
+  const hotels = UI.chart(UI.$("#hotels"), {
+    height: 320, title: "30 отелей: своя доля → с заимствованием",
+    x: { domain: [0, LOGMAX], ticks: logTicks, format: fmtN, label: "отзывов у отеля (логарифмическая шкала)" },
+    y: { domain: [0, 1.02], format: (v) => UI.pct(v, 0) },
+  });
+  UI.legend(UI.$("#legend2"), [
+    { label: "своя доля отеля", color: "var(--context)", kind: "dot" },
+    { label: "с частичным заимствованием", color: "var(--series-1)", kind: "dot" },
+    { label: "средняя по городу", color: "var(--series-2)", kind: "dash" },
+  ]);
+
+  const kappaOf = () => Math.max(0.5, (state.mu * (1 - state.mu)) / (state.sd * state.sd) - 1);
+  const grid = UI.linspace(0.0005, 0.9995, 800);
+
+  function draw() {
+    const kap = kappaOf();
+    const k = state.share * state.n;
+    const a = k + state.mu * kap, b = state.n - k + (1 - state.mu) * kap;
+    const est = a / (a + b), w = state.n / (state.n + kap);
+    const dens = UI.normalize(grid.map((x) => UI.betaPdf(x, a, b)));
+    stats.set("kappa", UI.num(kap, 0) + " отзывов");
+    stats.set("w", UI.pct(w, 0));
+    stats.set("own", UI.pct(state.share, 0) + " из " + UI.num(state.n));
+    stats.set("post", UI.pct(est, 1));
+    stats.set("ci", UI.pct(UI.gridQuantile(grid, dens, 0.055), 0) + " — " + UI.pct(UI.gridQuantile(grid, dens, 0.945), 0));
+
+    /* Вес своих отзывов */
+    weight.clear();
+    const xs = UI.linspace(0, LOGMAX, 200);
+    weight.line(xs.map((x) => [x, Math.pow(10, x) / (Math.pow(10, x) + kap)]), { color: "--series-1", width: 2.5 });
+    weight.hline(0.5, { color: "var(--context)", dash: "3 4", width: 1 });
+    if (kap >= 1 && kap <= NMAX) weight.vline(Math.log10(kap), { color: "var(--text-secondary)", label: "κ ≈ " + UI.num(kap, 0), dash: "4 4" });
+    weight.points([[Math.log10(state.n), w]], { r: 6, color: "--series-2", top: true });
+    weight.hover((x) => {
+      if (x < 0 || x > LOGMAX) return null;
+      const n = Math.round(Math.pow(10, x));
+      return { x: Math.log10(n), html: "<b>" + UI.num(n) + " отзывов</b><br>вес своих: " + UI.pct(n / (n + kap), 0) + "<br>вес города: " + UI.pct(kap / (n + kap), 0) };
+    });
+
+    /* 30 отелей */
+    hotels.clear();
+    hotels.hline(state.mu, { color: "var(--series-2)", dash: "6 4", width: 1.5 });
+    const rows = HOTELS.map((h) => {
+      const own = h.k / h.n, pooled = (h.k + state.mu * kap) / (h.n + kap);
+      return { x: Math.log10(h.n), own, pooled, h };
+    });
+    rows.forEach((r) => hotels.line([[r.x, r.own], [r.x, r.pooled]], { color: "--context", width: 1.2 }));
+    hotels.points(rows.map((r) => [r.x, r.own]), { r: 4, color: "--surface-1", stroke: "var(--text-secondary)", ring: 1.3 });
+    hotels.points(rows.map((r) => [r.x, r.pooled]), { r: 4.5, color: "--series-1" });
+    hotels.hover((x) => {
+      let best = null, bd = Infinity;
+      rows.forEach((r) => { const d = Math.abs(r.x - x); if (d < bd) { bd = d; best = r; } });
+      if (!best || bd > 0.15) return null;
+      const h = best.h;
+      return { x: best.x, html: "<b>" + UI.num(h.k) + " из " + UI.num(h.n) + " положительных</b><br>своя доля: " + UI.pct(best.own, 0) + "<br>с заимствованием: " + UI.pct(best.pooled, 1) + "<br>истинная доля: " + UI.pct(h.p, 1) };
+    });
+  }
+
+  draw();
+})();
+</script>
+</body>
+</html>

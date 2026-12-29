@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Х3. От бандита к политике — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+<style>
+  .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; }
+  .policy { border-collapse: separate; border-spacing: 3px; width: 100%; table-layout: fixed; font-size: 13px; }
+  .policy caption { text-align: left; font-weight: 650; font-size: 14.5px; padding: 2px 0 6px; }
+  .policy th { font-weight: 500; color: var(--text-secondary); font-size: 12px; padding: 2px; }
+  .policy th[scope="row"] { text-align: left; }
+  .policy td { text-align: center; padding: 9px 2px; border-radius: 6px; background: var(--grid); border-bottom: 4px solid transparent; }
+  .policy td.a1 { border-bottom-color: var(--series-1); font-weight: 600; }
+  .policy td.a2 { border-bottom-color: var(--series-2); font-weight: 600; }
+  .policy td.a0 { color: var(--text-secondary); background: transparent; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Х3. От бандита к политике</h1>
+  <p class="lead">CRM каждую неделю решает: молчать, послать пуш или промокод. Сверху — что делать в каждом состоянии клиента, снизу — сколько прибыли это даёт за полгода. Лучшая политика пересчитывается при каждом движении ползунка.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div class="pair">
+      <div id="t-greedy"></div>
+      <div id="t-best"></div>
+    </div>
+    <p class="note" style="margin:8px 0 0">Столбцы — усталость от сообщений. Первые три — клиенты без привычки к скидке, последние три — с привычкой. П — пуш, С — промокод (скидка), «—» — молчать.</p>
+  </div>
+
+  <div class="card">
+    <div class="pair">
+      <div id="profit"></div>
+      <div id="gone"></div>
+    </div>
+    <div id="legend"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Поставьте горизонт 1 неделя: лучшая политика совпадает с жадной. Увеличивайте его. В каких состояниях политика замолкает первой?<br>
+      2. Уберите отписку и привычку к скидке (оба ползунка на ноль). Стала ли лучшая политика жадной? Что ещё заставляет её молчать?<br>
+      3. Включите «CRM не видит усталость». Что происходит с долей отписавшихся и почему длинный горизонт не помогает?
+    </div>
+    <p class="note" style="margin-top:10px">Данные синтетические, расчёт точный: доли клиентов в состояниях умножаются на вероятности переходов, случайности нет. Числа мира те же, что в уроке. Привычка 50% значит, что привыкший без промокода покупает вдвое реже. Ступеньки на графике — от того, что все клиенты начинают одновременно и неуставшими.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "Х3", lesson: "course/tracks/bridges/lesson-x3.md" });
+
+  // ---------- мир: те же числа, что в practice_x3.py ----------
+  const MARGIN = 3000, PROMO = 600, COST = 3, WEEKS = 26, OUT = 18, NS = 19;
+  const BASE = [0.10, 0.04, 0.01], LIFT = [null, [0.02, 0.02, 0.012], [0.055, 0.05, 0.03]];
+  const FRESH = [1, 0.7, 0.4], UNSUB = [0.002, 0.010, 0.030], WAKE = [0, 0.15, 0.20];
+  const UP = [0, 0.12, 0.04], DOWN = [0.35, 0.35, 0], HABIT_ON = 0.5, HABIT_OFF = 0.1, OUT_BUY = 0.02;
+  const id = (a, f, h) => a * 6 + f * 2 + h;
+  const ACTIVITY = ["активен", "остывает", "спит"], TIRED = ["нет", "есть", "много"];
+
+  function world(unsubK, habitLoss) {
+    const P = [0, 1, 2].map(() => Array.from({ length: NS }, () => new Float64Array(NS)));
+    const R = [0, 1, 2].map(() => new Float64Array(NS));
+    for (let a = 0; a < 3; a++) for (let f = 0; f < 3; f++) for (let h = 0; h < 2; h++) for (let u = 0; u < 3; u++) {
+      const i = id(a, f, h), power = u ? FRESH[f] : 0;
+      const buy = BASE[a] * (h && u !== 2 ? 1 - habitLoss : 1) + (u ? LIFT[u][a] * power : 0);
+      R[u][i] = buy * (MARGIN - (u === 2 ? PROMO : 0)) - (u ? COST : 0);
+      const leave = u ? UNSUB[f] * unsubK : 0, wake = WAKE[u] * power;
+      const up = a > 0 ? UP[a] + wake : 0, down = DOWN[a] * (1 - wake) * (1 - up);
+      const habit = u === 2 ? (h ? 1 : HABIT_ON) : (h ? 1 - HABIT_OFF : 0);
+      const tired = u ? Math.min(2, f + 1) : Math.max(0, f - 1);
+      [[a - 1, up], [a + 1, down], [a, 1 - up - down]].forEach(([a2, pa]) => {
+        if (pa <= 0) return;
+        if (habit > 0) P[u][i][id(a2, tired, 1)] += (1 - leave) * pa * habit;
+        if (habit < 1) P[u][i][id(a2, tired, 0)] += (1 - leave) * pa * (1 - habit);
+      });
+      P[u][i][OUT] = leave;
+    }
+    for (let u = 0; u < 3; u++) { P[u][OUT][OUT] = 1; R[u][OUT] = OUT_BUY * MARGIN; }
+    return { P, R };
+  }
+
+  const start = new Float64Array(NS);
+  [0.3, 0.3, 0.4].forEach((p, a) => { start[id(a, 0, 0)] = p; });
+
+  function solve(P, R, gamma) {
+    const n = R[0].length;
+    let V = new Float64Array(n), pi = new Array(n).fill(0);
+    for (let it = 0; it < 1500; it++) {
+      const W = new Float64Array(n); let delta = 0;
+      for (let s = 0; s < n; s++) {
+        let best = -Infinity;
+        for (let u = 0; u < 3; u++) {
+          let q = 0; const row = P[u][s];
+          for (let k = 0; k < n; k++) q += row[k] * V[k];
+          q = R[u][s] + gamma * q;
+          if (q > best + 1e-9) { best = q; pi[s] = u; }
+        }
+        W[s] = best; delta = Math.max(delta, Math.abs(best - V[s]));
+      }
+      V = W;
+      if (delta < 0.02) break;
+    }
+    return pi;
+  }
+
+  function step(d, P, pi) {
+    const out = new Float64Array(NS);
+    for (let s = 0; s < NS; s++) if (d[s] > 0) { const row = P[pi[s]][s]; for (let k = 0; k < NS; k++) out[k] += d[s] * row[k]; }
+    return out;
+  }
+
+  function play(P, R, pi) {
+    let d = start, total = 0; const profit = [[0, 0]], gone = [[0, 0]];
+    for (let t = 1; t <= WEEKS; t++) {
+      for (let s = 0; s < NS; s++) total += d[s] * R[pi[s]][s];
+      d = step(d, P, pi);
+      profit.push([t, total]); gone.push([t, d[OUT]]);
+    }
+    return { profit, gone, total, out: d[OUT] };
+  }
+
+  // Политика, которая не видит усталость: частоты из бесконечного лога со случайными действиями
+  function blind(P, R, gamma) {
+    const mix = [0.5, 0.25, 0.25], visits = new Float64Array(NS); let d = start;
+    for (let t = 0; t < WEEKS; t++) {
+      const nx = new Float64Array(NS);
+      for (let s = 0; s < NS; s++) { visits[s] += d[s]; for (let u = 0; u < 3; u++) for (let k = 0; k < NS; k++) nx[k] += d[s] * mix[u] * P[u][s][k]; }
+      d = nx;
+    }
+    const code = (s) => (s === OUT ? 6 : Math.floor(s / 6) * 2 + (s % 2));
+    const Pb = [0, 1, 2].map(() => Array.from({ length: 7 }, () => new Float64Array(7))), Rb = [0, 1, 2].map(() => new Float64Array(7)), size = new Float64Array(7);
+    for (let s = 0; s < NS; s++) size[code(s)] += visits[s];
+    for (let u = 0; u < 3; u++) {
+      for (let s = 0; s < NS; s++) {
+        const g = code(s), w = size[g] > 0 ? visits[s] / size[g] : 0;
+        Rb[u][g] += w * R[u][s];
+        for (let k = 0; k < NS; k++) Pb[u][g][code(k)] += w * P[u][s][k];
+      }
+      if (size[6] === 0) { Pb[u][6][6] = 1; }
+    }
+    const pi = solve(Pb, Rb, gamma);
+    return Array.from({ length: NS }, (_, s) => pi[code(s)]);
+  }
+
+  // ---------- управление ----------
+  const controls = document.getElementById("controls");
+  const horizon = UI.slider(controls, { label: "Горизонт, недель", min: 1, max: 40, step: 1, value: 25, format: (v) => UI.num(v, 0), onInput: draw });
+  const unsub = UI.slider(controls, { label: "Отписка от сообщений", min: 0, max: 2, step: 0.25, value: 1, format: (v) => "×" + UI.num(v, 2), onInput: draw });
+  const habit = UI.slider(controls, { label: "Привычка к скидке", min: 0, max: 80, step: 10, value: 50, format: (v) => UI.num(v, 0) + "%", onInput: draw });
+  const hidden = UI.check(controls, { label: "CRM не видит усталость", checked: false, onChange: draw });
+
+  const opts = { width: 540, height: 380 };
+  const chP = UI.chart(document.getElementById("profit"), Object.assign({}, opts, { x: { domain: [0, WEEKS], label: "неделя" }, y: { domain: [0, 4000], label: "прибыль на клиента, ₽" }, label: "Накопленная прибыль по неделям" }));
+  const chG = UI.chart(document.getElementById("gone"), Object.assign({}, opts, { x: { domain: [0, WEEKS], label: "неделя" }, y: { domain: [0, 0.8], label: "доля отписавшихся", format: (v) => UI.num(v * 100, 0) + "%" }, label: "Доля отписавшихся по неделям" }));
+  const legend = document.getElementById("legend");
+  const stats = UI.stats(document.getElementById("stats"), [
+    { key: "g", label: "Жадное правило за 26 недель" }, { key: "b", label: "Лучшая политика за 26 недель" },
+    { key: "o", label: "Отписались: жадное → политика" }, { key: "c", label: "Политика впереди с недели" },
+  ]);
+
+  function table(box, caption, pi) {
+    box.innerHTML = "";
+    const t = UI.el("table", { class: "policy" }), sign = ["—", "П", "С"], name = ["молчать", "пуш", "промокод"];
+    const cap = UI.el("caption"); cap.textContent = caption; t.appendChild(cap);
+    const h1 = UI.el("tr"), h2 = UI.el("tr");
+    [["", 1], ["без привычки", 3], ["ждёт скидку", 3]].forEach(([x, n]) => { const th = UI.el("th", n === 1 ? { style: "width:72px" } : { colspan: n }); th.textContent = x; h1.appendChild(th); });
+    [""].concat(TIRED, TIRED).forEach((x) => { const th = UI.el("th"); th.textContent = x; h2.appendChild(th); });
+    t.appendChild(h1); t.appendChild(h2);
+    for (let a = 0; a < 3; a++) {
+      const tr = UI.el("tr"), th = UI.el("th", { scope: "row" }); th.textContent = ACTIVITY[a]; tr.appendChild(th);
+      for (let h = 0; h < 2; h++) for (let f = 0; f < 3; f++) {
+        const u = pi[id(a, f, h)], td = UI.el("td", { class: "a" + u, title: name[u] }); td.textContent = sign[u]; tr.appendChild(td);
+      }
+      t.appendChild(tr);
+    }
+    box.appendChild(t);
+  }
+
+  function draw() {
+    const { P, R } = world(unsub.get(), habit.get() / 100), gamma = 1 - 1 / horizon.get();
+    const greedy = solve(P, R, 0), silent = new Array(NS).fill(0);
+    const best = hidden.get() ? blind(P, R, gamma) : solve(P, R, gamma);
+    const name = hidden.get() ? "политика без знания усталости" : "лучшая политика";
+    const g = play(P, R, greedy), b = play(P, R, best), z = play(P, R, silent);
+    table(document.getElementById("t-greedy"), "Жадное правило", greedy);
+    table(document.getElementById("t-best"), hidden.get() ? "Лучшая, если усталости не видно" : "Лучшая политика", best);
+
+    let cross = null;
+    for (let t = WEEKS; t >= 1 && b.profit[t][1] > g.profit[t][1] + 0.5; t--) cross = t;
+    stats.set("g", UI.num(g.total, 0) + " ₽");
+    stats.set("b", UI.num(b.total, 0) + " ₽");
+    stats.set("o", UI.num(g.out * 100, 1) + " → " + UI.num(b.out * 100, 1) + "%");
+    stats.set("c", cross === null ? "не впереди" : UI.num(cross, 0));
+
+    const top = Math.max(g.total, b.total, z.total);
+    chP.setY([0, Math.ceil(top / 500) * 500]); chP.clear();
+    chG.setY([0, Math.max(0.1, Math.ceil(Math.max(g.out, b.out) * 10) / 10)]); chG.clear();
+    [[z, "--context"], [g, "--series-2"], [b, "--series-1"]].forEach(([r, color]) => {
+      chP.line(r.profit, { color: `var(${color})`, width: 2.2 });
+      chG.line(r.gone, { color: `var(${color})`, width: 2.2 });
+    });
+    const at = (x) => Math.max(0, Math.min(WEEKS, Math.round(x)));
+    chP.hover((x) => { const t = at(x); return { x: t, html: `неделя ${t}<br>${name}: ${UI.num(b.profit[t][1], 0)} ₽<br>жадное: ${UI.num(g.profit[t][1], 0)} ₽<br>молчать: ${UI.num(z.profit[t][1], 0)} ₽` }; });
+    chG.hover((x) => { const t = at(x); return { x: t, html: `неделя ${t}<br>${name}: ${UI.num(b.gone[t][1] * 100, 1)}%<br>жадное: ${UI.num(g.gone[t][1] * 100, 1)}%` }; });
+    legend.innerHTML = "";
+    UI.legend(legend, [{ label: name, color: "var(--series-1)" }, { label: "жадное правило", color: "var(--series-2)" }, { label: "всегда молчать", color: "var(--context)" }]);
+  }
+
+  draw();
+})();
+</script>
+</body>
+</html>

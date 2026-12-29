@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>П4. DAG-симулятор — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+<style>
+  #dag { overflow-x: auto; }
+  #dag svg { width: 100%; min-width: 620px; height: auto; display: block; }
+  #dag .node { cursor: pointer; }
+  #dag .node.fixed, #dag .node.hidden { cursor: default; }
+  #dag text { font-size: 13px; fill: var(--text-primary); pointer-events: none; }
+  #dag .hidden text { fill: var(--text-secondary); font-style: italic; }
+  #paths { margin: 8px 0 0; padding-left: 0; list-style: none; font-size: 13.5px; }
+  #paths li { margin-bottom: 3px; display: flex; gap: 10px; flex-wrap: wrap; }
+  #paths .p { font-variant-numeric: tabular-nums; min-width: 190px; }
+  #paths .open-bad { color: var(--series-2); font-weight: 600; }
+  #paths .open-good { color: var(--series-1); font-weight: 600; }
+  #paths .closed-bad { color: var(--series-2); }
+  #paths .closed-ok { color: var(--text-secondary); }
+  #verdict { margin: 8px 0 0; font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>П4. DAG и хорошие и плохие контроли</h1>
+  <p class="lead">Подписка «Чемодан Плюс» и траты клиента за полгода. Отмечайте контроли — на графе или галочками — и смотрите, какие пути между подпиской и тратами открыты и что регрессия «траты ~ подписка + контроли» показывает в 100 повторах. Истинный эффект задаёте сами.</p>
+
+  <div class="card">
+    <div id="dag"></div>
+    <div id="dag-legend"></div>
+    <div class="controls" id="checks"></div>
+    <div class="controls" id="buttons"></div>
+  </div>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div id="stats"></div>
+    <p id="verdict"></p>
+    <ul id="paths"></ul>
+  </div>
+
+  <div class="card">
+    <div id="chart"></div>
+    <div id="legend"></div>
+    <p class="note" id="hist-note"></p>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Отметьте только X — оценка у истины. Добавьте VIP-статус: какой путь подсветился и куда ушла оценка?<br>
+      2. Обнулите оба эффекта подписки и отметьте VIP-статус. Откуда взялся «эффект», которого в мире нет?<br>
+      3. Сравните ширину распределения для наборов X, X + Z и X + W. Какой контроль «бесплатный», а какой вредит точности?
+    </div>
+    <p class="note" style="margin-top:10px">Мир тот же, что в практике урока: вовлечённость влияет на подписку, брони Плюса и траты; баннер в iOS — только на подписку; размер семьи — только на траты; VIP-статус дают подписчикам и тем, кто много тратит; приглашение друга связано с двумя скрытыми причинами, которых нет в логах. Каждый повтор — новая выборка, оценка — коэффициент при подписке в линейной регрессии. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "П4", lesson: "course/tracks/causal/lesson-c4.md" });
+
+  /* ---------- граф ---------- */
+  const NODES = {
+    U1: { x: 190, y: 45, label: "U1 друзья с подпиской", hidden: true },
+    B: { x: 430, y: 45, label: "B по приглашению" },
+    U2: { x: 670, y: 45, label: "U2 ездит компанией", hidden: true },
+    D: { x: 800, y: 125, label: "D отзывы", w: 100 },
+    A: { x: 170, y: 215, label: "A подписка Плюс", fixed: true },
+    M: { x: 430, y: 215, label: "M брони Плюса" },
+    Y: { x: 680, y: 215, label: "Y траты", fixed: true, w: 100 },
+    W: { x: 75, y: 330, label: "W баннер в iOS", w: 130 },
+    X: { x: 430, y: 330, label: "X вовлечённость" },
+    Z: { x: 790, y: 330, label: "Z размер семьи", w: 130 },
+    C: { x: 430, y: 420, label: "C VIP-статус", w: 120 },
+  };
+  const EDGES = [["X", "A"], ["X", "M"], ["X", "Y"], ["W", "A"], ["U1", "A"], ["U1", "B"], ["U2", "B"], ["U2", "Y"],
+    ["A", "M"], ["M", "Y"], ["A", "Y"], ["Z", "Y"], ["A", "C"], ["Y", "C"], ["Y", "D"]];
+  const CTRL = ["X", "Z", "W", "B", "M", "D", "C"];
+  const CTRL_LABEL = { X: "X вовлечённость", Z: "Z размер семьи", W: "W баннер", B: "B приглашение", M: "M брони Плюса", D: "D отзывы", C: "C VIP-статус" };
+
+  const isEdge = (a, b) => EDGES.some((e) => e[0] === a && e[1] === b);
+  const children = (v) => EDGES.filter((e) => e[0] === v).map((e) => e[1]);
+  function descendants(v) {
+    const out = new Set(), stack = [v];
+    while (stack.length) children(stack.pop()).forEach((c) => { if (!out.has(c)) { out.add(c); stack.push(c); } });
+    return out;
+  }
+  function allPaths(src, dst) {
+    const nbr = {}; Object.keys(NODES).forEach((v) => (nbr[v] = []));
+    EDGES.forEach(([a, b]) => { nbr[a].push(b); nbr[b].push(a); });
+    const out = [], stack = [[src]];
+    while (stack.length) {
+      const p = stack.pop();
+      nbr[p[p.length - 1]].forEach((nx) => {
+        if (p.includes(nx)) return;
+        if (nx === dst) out.push(p.concat([nx])); else stack.push(p.concat([nx]));
+      });
+    }
+    return out;
+  }
+  const show = (p) => p.reduce((s, v, i) => (i ? s + (isEdge(p[i - 1], v) ? " → " : " ← ") + v : v), "");
+  const PATHS = allPaths("A", "Y").sort((a, b) => a.length - b.length || show(a).localeCompare(show(b)));
+  const isCausal = (p) => p.every((v, i) => !i || isEdge(p[i - 1], v));
+  const DESC = {}; Object.keys(NODES).forEach((v) => (DESC[v] = descendants(v)));
+  function isOpen(p, given) {
+    for (let i = 1; i < p.length - 1; i++) {
+      const v = p[i];
+      if (isEdge(p[i - 1], v) && isEdge(p[i + 1], v)) {
+        if (!given.has(v) && ![...DESC[v]].some((d) => given.has(d))) return false;
+      } else if (given.has(v)) return false;
+    }
+    return true;
+  }
+
+  /* ---------- состояние ---------- */
+  const state = { ctrl: new Set(["X"]), direct: 5, viaM: 3, n: 1000, seed: 1 };
+  const REPS = 100;
+
+  /* ---------- рисунок графа (SVG в пикселях) ---------- */
+  const NS = "http://www.w3.org/2000/svg";
+  const mk = (tag, attrs, parent) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; };
+  const svgRoot = mk("svg", { viewBox: "0 0 880 450", role: "img", "aria-label": "причинный граф" }, UI.$("#dag"));
+  const defs = mk("defs", {}, svgRoot);
+  const ARROW = { grey: "var(--axis)", blue: "var(--series-1)", orange: "var(--series-2)" };
+  Object.keys(ARROW).forEach((k) => {
+    const m = mk("marker", { id: "ar-" + k, viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" }, defs);
+    mk("path", { d: "M0,0 L10,5 L0,10 z", fill: ARROW[k] }, m);
+  });
+  const gEdges = mk("g", {}, svgRoot), gNodes = mk("g", {}, svgRoot);
+  const H = 32;
+  const wOf = (v) => NODES[v].w || 165;
+  function clip(v, dx, dy) { // точка на границе прямоугольника узла v в направлении (dx, dy)
+    const n = NODES[v], hw = wOf(v) / 2 + 3, hh = H / 2 + 3;
+    const t = Math.min(dx ? hw / Math.abs(dx) : Infinity, dy ? hh / Math.abs(dy) : Infinity);
+    return [n.x + dx * t, n.y + dy * t];
+  }
+  const edgeEls = {};
+  EDGES.forEach(([a, b]) => {
+    const na = NODES[a], nb = NODES[b];
+    let d;
+    if (a === "A" && b === "Y") { // прямой эффект — дугой над брони Плюса
+      d = `M${na.x + 40},${na.y - H / 2 - 3} Q${(na.x + nb.x) / 2},${na.y - 150} ${nb.x - 30},${nb.y - H / 2 - 3}`;
+    } else {
+      const dx = nb.x - na.x, dy = nb.y - na.y;
+      const p0 = clip(a, dx, dy), p1 = clip(b, -dx, -dy);
+      d = `M${p0[0]},${p0[1]} L${p1[0]},${p1[1]}`;
+    }
+    const hidden = NODES[a].hidden;
+    edgeEls[a + b] = mk("path", { d, fill: "none", "stroke-width": 1.6, "stroke-dasharray": hidden ? "5 4" : "" }, gEdges);
+  });
+  const nodeEls = {};
+  Object.keys(NODES).forEach((v) => {
+    const n = NODES[v], w = wOf(v);
+    const cls = "node" + (n.fixed ? " fixed" : "") + (n.hidden ? " hidden" : "");
+    const g = mk("g", { class: cls }, gNodes);
+    const r = mk("rect", { x: n.x - w / 2, y: n.y - H / 2, width: w, height: H, rx: 8, "stroke-width": 1.5 }, g);
+    const t = mk("text", { x: n.x, y: n.y + 4.5, "text-anchor": "middle" }, g);
+    t.textContent = n.label;
+    if (!n.fixed && !n.hidden) g.addEventListener("click", () => toggle(v));
+    nodeEls[v] = r;
+  });
+
+  UI.legend(UI.$("#dag-legend"), [
+    { label: "открытый причинный путь", color: "var(--series-1)", kind: "line" },
+    { label: "открытый некаузальный путь", color: "var(--series-2)", kind: "line" },
+    { label: "закрытые пути и прочие связи", color: "var(--axis)", kind: "line" },
+  ]);
+
+  /* ---------- элементы управления ---------- */
+  const checks = {};
+  CTRL.forEach((v) => { checks[v] = UI.check(UI.$("#checks"), { label: CTRL_LABEL[v], checked: state.ctrl.has(v), onChange: (on) => { if (on) state.ctrl.add(v); else state.ctrl.delete(v); draw(); } }); });
+  function toggle(v) { if (state.ctrl.has(v)) state.ctrl.delete(v); else state.ctrl.add(v); checks[v].set(state.ctrl.has(v)); draw(); }
+  function setCtrl(list) { state.ctrl = new Set(list); CTRL.forEach((v) => checks[v].set(state.ctrl.has(v))); draw(); }
+  const bx = UI.$("#buttons");
+  UI.button(bx, { label: "Без контролей", onClick: () => setCtrl([]) });
+  UI.button(bx, { label: "Только X", onClick: () => setCtrl(["X"]) });
+  UI.button(bx, { label: "Всё сразу", onClick: () => setCtrl(CTRL) });
+  UI.button(bx, { label: "Новые выборки", primary: true, onClick: () => { state.seed += 1; draw(); } });
+
+  const ctl = UI.$("#controls");
+  UI.slider(ctl, { label: "Прямой эффект подписки, тыс. ₽", min: 0, max: 8, step: 0.5, value: state.direct, format: (v) => UI.num(v, 1), onInput: (v) => { state.direct = v; draw(); } });
+  UI.slider(ctl, { label: "Эффект через брони Плюса, тыс. ₽", min: 0, max: 6, step: 0.5, value: state.viaM, format: (v) => UI.num(v, 1), onInput: (v) => { state.viaM = v; draw(); } });
+  UI.select(ctl, { label: "Клиентов в одной выборке", value: state.n, options: [250, 500, 1000].map((v) => ({ value: v, label: UI.num(v, 0) })), onChange: (v) => { state.n = Number(v); draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "truth", label: "Полный эффект (истина)" },
+    { key: "est", label: "Оценка, среднее 100 повторов" },
+    { key: "bias", label: "Смещение" },
+    { key: "sd", label: "Разброс оценки (sd)" },
+  ]);
+
+  const chart = UI.chart(UI.$("#chart"), {
+    height: 300, title: "Оценки эффекта подписки в 100 повторах",
+    x: { domain: [0, 12], label: "коэффициент при подписке в регрессии трат, тыс. ₽" },
+    y: { domain: [0, 30], label: "повторов" },
+  });
+  UI.legend(UI.$("#legend"), [
+    { label: "ваш набор: синий — критерий выполнен, оранжевый — нет", color: "var(--series-1)", kind: "area" },
+    { label: "только X — для сравнения ширины", color: "var(--context)", kind: "line" },
+    { label: "полный эффект", color: "var(--truth)", kind: "dash" },
+    { label: "прямой эффект", color: "var(--context)", kind: "dash" },
+  ]);
+
+  /* ---------- симуляция ----------
+     Пул шумов генерируется один раз (100 повторов × 1 000 клиентов). «Новые выборки» —
+     независимые случайные сдвиги каждого столбца пула: строки пула независимы, поэтому
+     сдвинутые столбцы дают новые независимые выборки без новой генерации. */
+  const NMAX = 1000, P = REPS * NMAX;
+  const VARS = ["X", "W", "U1", "U2", "Z", "uA", "eM", "eY", "eC", "eD", "eB"];
+  const POOL = (function () {
+    const r = UI.rng(2026), c = {};
+    VARS.forEach((v) => (c[v] = new Float64Array(P)));
+    for (let i = 0; i < P; i++) {
+      c.X[i] = r.normal(); c.W[i] = r.uniform() < 0.4 ? 1 : 0; c.U1[i] = r.normal(); c.U2[i] = r.normal(); c.Z[i] = r.normal();
+      c.uA[i] = r.uniform(); c.eM[i] = r.normal(); c.eY[i] = r.normal(0, 4); c.eC[i] = r.normal(0, 2); c.eD[i] = r.normal(0, 2); c.eB[i] = r.normal(0, 0.5);
+    }
+    return c;
+  })();
+  function offsets(seed) {
+    const r = UI.rng(1000 + seed), o = {};
+    VARS.forEach((v) => (o[v] = Math.floor(r.uniform() * P)));
+    return o;
+  }
+  // Буферы выборок выделяются один раз и переиспользуются: без лишней работы сборщика мусора
+  const BUF = Array.from({ length: REPS }, () => {
+    const d = { n: NMAX };
+    ["X", "W", "Z", "A", "M", "Y", "C", "D", "B"].forEach((v) => (d[v] = new Float64Array(NMAX)));
+    return d;
+  });
+  function worlds(n, seed, direct, bM) {
+    const o = offsets(seed), Pl = POOL;
+    const pX = Pl.X, pW = Pl.W, pU1 = Pl.U1, pU2 = Pl.U2, pZ = Pl.Z, pA = Pl.uA, pM = Pl.eM, pY = Pl.eY, pC = Pl.eC, pD = Pl.eD, pB = Pl.eB;
+    for (let k = 0; k < REPS; k++) {
+      const d = BUF[k];
+      d.n = n;
+      for (let i = 0; i < n; i++) {
+        const j = k * n + i;
+        const x = pX[(j + o.X) % P], w = pW[(j + o.W) % P], u1 = pU1[(j + o.U1) % P], u2 = pU2[(j + o.U2) % P], z = pZ[(j + o.Z) % P];
+        const a = pA[(j + o.uA) % P] < 1 / (1 + Math.exp(1.5 - x - 3 * w - 1.5 * u1)) ? 1 : 0;
+        const m = 2 * a + 0.5 * x + pM[(j + o.eM) % P];
+        const y = 30 + direct * a + bM * m + 4 * x + 6 * z + 4 * u2 + pY[(j + o.eY) % P];
+        d.X[i] = x; d.W[i] = w; d.Z[i] = z; d.A[i] = a; d.M[i] = m; d.Y[i] = y;
+        d.C[i] = 3 * a + 0.3 * (y - 30) + pC[(j + o.eC) % P] > 4 ? 1 : 0;
+        d.D[i] = 0.3 * y + pD[(j + o.eD) % P];
+        d.B[i] = u1 + u2 + pB[(j + o.eB) % P] > 1 ? 1 : 0;
+      }
+    }
+    return BUF;
+  }
+  let cache = null;
+  function data() {
+    const key = [state.n, state.seed, state.direct, state.viaM].join("|");
+    if (!cache || cache.key !== key) {
+      const w = worlds(state.n, state.seed, state.direct, state.viaM / 2);
+      cache = { key, worlds: w, ref: w.map((d) => olsA(d, ["X"])) };
+    }
+    return cache;
+  }
+  function olsA(d, ctrl) { // коэффициент при A в регрессии Y ~ 1 + A + контроли
+    const cols = [null, d.A].concat(ctrl.map((v) => d[v])), k = cols.length, n = d.n;
+    const XtX = Array.from({ length: k }, () => new Float64Array(k)), Xty = new Float64Array(k), row = new Float64Array(k);
+    for (let i = 0; i < n; i++) {
+      row[0] = 1; for (let j = 1; j < k; j++) row[j] = cols[j][i];
+      const y = d.Y[i];
+      for (let a = 0; a < k; a++) { Xty[a] += row[a] * y; for (let b = 0; b <= a; b++) XtX[a][b] += row[a] * row[b]; }
+    }
+    for (let a = 0; a < k; a++) for (let b = a + 1; b < k; b++) XtX[a][b] = XtX[b][a];
+    // метод Гаусса
+    const Mx = XtX.map((r, i) => Array.from(r).concat([Xty[i]]));
+    for (let c = 0; c < k; c++) {
+      let p = c; for (let r = c + 1; r < k; r++) if (Math.abs(Mx[r][c]) > Math.abs(Mx[p][c])) p = r;
+      [Mx[c], Mx[p]] = [Mx[p], Mx[c]];
+      if (Math.abs(Mx[c][c]) < 1e-9) return NaN;
+      for (let r = 0; r < k; r++) if (r !== c) { const f = Mx[r][c] / Mx[c][c]; for (let j = c; j <= k; j++) Mx[r][j] -= f * Mx[c][j]; }
+    }
+    return Mx[1][k] / Mx[1][1];
+  }
+
+  /* ---------- перерисовка ---------- */
+  const mean = (a) => a.reduce((s, v) => s + v, 0) / a.length;
+  function draw() {
+    const given = new Set(state.ctrl);
+    const ctrl = CTRL.filter((v) => given.has(v));
+    const total = state.direct + state.viaM;
+
+    // пути и вердикт
+    const info = PATHS.map((p) => ({ p, causal: isCausal(p), open: isOpen(p, given) }));
+    const badDesc = ctrl.filter((v) => DESC.A.has(v));
+    const openNC = info.filter((r) => !r.causal && r.open), closedC = info.filter((r) => r.causal && !r.open);
+    const ok = !badDesc.length && !openNC.length;
+    const directOnly = !openNC.length && badDesc.length === 1 && badDesc[0] === "M";
+
+    // рёбра: оранжевые — на открытых некаузальных путях, синие — на открытых причинных
+    const colorOf = {};
+    info.forEach((r) => { if (!r.open) return; r.p.forEach((v, i) => { if (!i) return; const a = r.p[i - 1], b = v; const k = isEdge(a, b) ? a + b : b + a; if (!r.causal) colorOf[k] = "orange"; else if (!colorOf[k]) colorOf[k] = "blue"; }); });
+    Object.keys(edgeEls).forEach((k) => {
+      const c = colorOf[k] || "grey";
+      edgeEls[k].setAttribute("stroke", ARROW[c]);
+      edgeEls[k].setAttribute("stroke-width", c === "grey" ? 1.4 : 2.6);
+      edgeEls[k].setAttribute("marker-end", "url(#ar-" + c + ")");
+    });
+    Object.keys(nodeEls).forEach((v) => {
+      const n = NODES[v], on = given.has(v);
+      nodeEls[v].setAttribute("fill", on ? "var(--accent-soft)" : "var(--surface-1)");
+      nodeEls[v].setAttribute("stroke", on ? "var(--series-1)" : n.fixed ? "var(--text-primary)" : "var(--axis)");
+      nodeEls[v].setAttribute("stroke-width", on ? 2.5 : 1.5);
+      nodeEls[v].setAttribute("stroke-dasharray", n.hidden ? "5 4" : "");
+    });
+
+    const ul = UI.$("#paths"); ul.innerHTML = "";
+    info.forEach((r) => {
+      const kind = r.causal ? "причинный" : isEdge(r.p[1], "A") ? "бэкдор" : "некаузальный";
+      const cls = r.open ? (r.causal ? "open-good" : "open-bad") : (r.causal ? "closed-bad" : "closed-ok");
+      const status = r.open ? "открыт" : "закрыт";
+      ul.appendChild(UI.el("li", {}, [UI.el("span", { class: "p", text: show(r.p) }), UI.el("span", { class: cls, text: kind + ", " + status })]));
+    });
+    let verdict;
+    if (ok) verdict = "Критерий закрытых путей выполнен: все некаузальные пути закрыты, потомков подписки в наборе нет — оценка отвечает про полный эффект.";
+    else if (directOnly) verdict = "Набор оценивает прямой эффект: брони Плюса под контролем, путь через них перекрыт. Это ответ на другой вопрос.";
+    else {
+      const parts = [];
+      if (openNC.length) parts.push("открыты некаузальные пути: " + openNC.map((r) => show(r.p)).join("; "));
+      if (badDesc.length) parts.push("в наборе потомки подписки: " + badDesc.join(", "));
+      if (closedC.length) parts.push("перекрыт причинный путь " + closedC.map((r) => show(r.p)).join("; "));
+      verdict = "Набор не подходит — " + parts.join("; ") + ".";
+    }
+    UI.$("#verdict").textContent = verdict;
+
+    // оценки
+    const dat = data();
+    const est = dat.worlds.map((d) => olsA(d, ctrl)).filter(isFinite);
+    const ref = dat.ref.filter(isFinite);
+    if (!est.length || !ref.length) { stats.set("truth", UI.num(total, 1) + " тыс. ₽"); stats.set("est", "нечем оценить"); stats.set("bias", "—"); stats.set("sd", "—"); chart.clear(); return; }
+    const m = mean(est), sd = UI.sd(est), sdRef = UI.sd(ref);
+    stats.set("truth", UI.num(total, 1) + " тыс. ₽");
+    stats.set("est", UI.num(m, 2) + " тыс. ₽");
+    stats.set("bias", UI.signed(m - total, 2, " тыс. ₽"));
+    stats.set("sd", UI.num(sd, 2));
+
+    // гистограмма
+    const vals = est.concat(ref, [total, state.direct]);
+    let lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
+    const pad = Math.max(0.6, 0.08 * (hi - lo)); lo -= pad; hi += pad;
+    const nb = 48, bw = (hi - lo) / nb;
+    const hist = (arr) => { const h = new Array(nb).fill(0); arr.forEach((v) => { const i = Math.min(nb - 1, Math.max(0, Math.floor((v - lo) / bw))); h[i]++; }); return h; };
+    const hc = hist(est), hr = hist(ref);
+    const ymax = Math.max(4, Math.max.apply(null, hc.concat(hr))) * 1.18;
+    chart.setX([lo, hi]); chart.setY([0, ymax]);
+    chart.clear();
+    const col = ok ? "--series-1" : directOnly ? "--series-1" : "--series-2";
+    chart.bars(hc.map((c, i) => [lo + (i + 0.5) * bw, c]), { width: bw, color: col, opacity: 0.75, gap: 1 });
+    const step = []; hr.forEach((c, i) => { step.push([lo + i * bw, c]); step.push([lo + (i + 1) * bw, c]); });
+    const sameAsRef = ctrl.length === 1 && ctrl[0] === "X";
+    if (!sameAsRef) chart.line(step, { color: "--context", width: 2 });
+    chart.vline(total, { color: "var(--truth)", label: "полный " + UI.num(total, 1), anchor: total >= state.direct ? "start" : "end" });
+    if (Math.abs(state.direct - total) > 1e-9) chart.vline(state.direct, { color: "var(--context)", label: "прямой " + UI.num(state.direct, 1), anchor: total >= state.direct ? "end" : "start" });
+    chart.hover((x) => {
+      const i = Math.floor((x - lo) / bw);
+      if (i < 0 || i >= nb) return null;
+      return { x: lo + (i + 0.5) * bw, html: "<b>" + UI.num(lo + i * bw, 2) + " … " + UI.num(lo + (i + 1) * bw, 2) + "</b><br>ваш набор: " + hc[i] + " повторов<br>только X: " + hr[i] + " повторов" };
+    });
+    UI.$("#hist-note").textContent = "Набор: " + (ctrl.length ? ctrl.join(" + ") : "без контролей") + ". Разброс оценок " + UI.num(sd, 2) + (sameAsRef ? "" : " против " + UI.num(sdRef, 2) + " у набора «только X»") + ". " + REPS + " повторов по " + UI.num(state.n, 0) + " клиентов.";
+  }
+  draw();
+})();
+</script>
+</body>
+</html>

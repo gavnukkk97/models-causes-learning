@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>П3. Три условия — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+<style>
+  #warn { margin: 8px 0 0; padding-left: 18px; }
+  #warn li { margin-bottom: 3px; }
+  #strata td.na { color: var(--text-secondary); }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>П3. Три условия идентификации</h1>
+  <p class="lead">Персональная скидка на отель и повторная бронь за 90 дней. Каждый регулятор ломает одно условие: скрытый отбор менеджеров — взаимозаменяемость, запрет скидок для корпоративных клиентов — позитивность, разные версии скидки — согласованность. Оценка по логам — стандартизация по сегменту и признаку «корпоративный».</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div class="controls" id="controls2"></div>
+    <div id="stats"></div>
+    <ul class="note" id="warn"></ul>
+  </div>
+
+  <div class="card">
+    <div id="chart"></div>
+    <div id="legend"></div>
+    <p class="note">Каждый столбик — оценка по логам, если нарушено только одно условие (с силой, выставленной регуляторами), а два других выполнены. Последний — все нарушения сразу.</p>
+  </div>
+
+  <div class="card">
+    <div style="overflow-x: auto"><table class="data" id="strata"></table></div>
+    <p class="note">Расчёт точный, на бесконечной выборке: всё смещение — от нарушенных условий, а не от шума.</p>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Поставьте скрытый отбор менеджеров на 2 и посмотрите, как оценка по логам уходит к нулю, хотя скидка работает. Изменилось ли что-нибудь в таблице слоёв?<br>
+      2. Увеличьте долю корпоративных клиентов до 30%. Почему оценка по логам почти не меняется, а истина для всей аудитории падает?<br>
+      3. Выберите «в логах 5% и 15%» и вопрос «10% всем». Какое условие нарушено и поможет ли собрать больше логов?
+    </div>
+    <p class="note" style="margin-top:10px">Новичков 60%, постоянных 40%; 30% клиентов собираются уйти (менеджер видит это в чате, в логах этого нет). Эффект скидки на шкале логита: 5% — +0,15, 10% — +0,40, 15% — +0,60; у корпоративных клиентов эффект нулевой. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "П3", lesson: "course/tracks/causal/lesson-c3.md" });
+
+  const EFF = { 5: 0.15, 10: 0.40, 15: 0.60 };
+  const P_U = 0.3, P_REG = 0.4;
+  const LOGS = {
+    only10: { label: "в логах только 10%", mix: () => ({ 10: 1 }) },
+    mix: { label: "в логах 5% и 15%: постоянным чаще 15%", mix: (reg) => (reg ? { 15: 0.75, 5: 0.25 } : { 15: 0.25, 5: 0.75 }) },
+    only5: { label: "в логах только 5%", mix: () => ({ 5: 1 }) },
+    only15: { label: "в логах только 15%", mix: () => ({ 15: 1 }) },
+  };
+  const state = { gamma: 0, corp: 0.08, logs: "only10", q: "10" };
+
+  /* ---------- мир: точные вероятности ---------- */
+  const p0 = (reg, corp, u) => UI.logistic(-1.0 + 0.8 * reg - 1.0 * u + 0.5 * corp);
+  const pv = (v, reg, corp, u) => UI.logistic(-1.0 + 0.8 * reg - 1.0 * u + 0.5 * corp + (corp ? 0 : EFF[v]));
+  const pU = (u) => (u ? P_U : 1 - P_U);
+  const STRATA = [[0, 0, "новички"], [1, 0, "постоянные"], [0, 1, "корпоративные новички"], [1, 1, "корпоративные постоянные"]];
+
+  // s: сценарий {gamma, ban, mix}
+  function pa(s, reg, corp, u) { return corp && s.ban ? 0 : UI.logistic(-1.7 + 0.5 * reg + s.gamma * u); }
+  function stratumShare(reg, corp) { return (reg ? P_REG : 1 - P_REG) * (corp ? state.corp : 1 - state.corp); }
+  function truthStratum(q, reg, corp) { return pU(1) * (pv(q, reg, corp, 1) - p0(reg, corp, 1)) + pU(0) * (pv(q, reg, corp, 0) - p0(reg, corp, 0)); }
+  function truthAll(q) { return STRATA.reduce((t, [reg, corp]) => t + stratumShare(reg, corp) * truthStratum(q, reg, corp), 0); }
+
+  // Что видно в логах внутри слоя: доля получивших и разность рисков получивших и не получивших
+  function logsStratum(s, reg, corp) {
+    let w1 = 0, w0 = 0, y1 = 0, y0 = 0;
+    const mix = s.mix(reg);
+    [0, 1].forEach((u) => {
+      const a = pa(s, reg, corp, u);
+      let yv = 0; for (const v in mix) yv += mix[v] * pv(v, reg, corp, u);
+      w1 += pU(u) * a; y1 += pU(u) * a * yv;
+      w0 += pU(u) * (1 - a); y0 += pU(u) * (1 - a) * p0(reg, corp, u);
+    });
+    const ok = w1 > 1e-12 && w0 > 1e-12;
+    return { share: w1, eff: ok ? y1 / w1 - y0 / w0 : NaN, ok };
+  }
+  function estimate(s) {
+    let num = 0, den = 0;
+    STRATA.forEach(([reg, corp]) => { const r = logsStratum(s, reg, corp); const w = stratumShare(reg, corp); if (r.ok && w > 0) { num += w * r.eff; den += w; } });
+    return { est: den ? num / den : NaN, dropped: 1 - den };
+  }
+
+  /* ---------- элементы управления ---------- */
+  const ctl = UI.$("#controls");
+  UI.slider(ctl, { label: "Скрытый отбор менеджеров по намерению уйти", min: 0, max: 3, step: 0.1, value: state.gamma, format: (v) => UI.num(v, 1), onInput: (v) => { state.gamma = v; draw(); } });
+  UI.slider(ctl, { label: "Корпоративных клиентов (им скидка запрещена)", min: 0, max: 0.3, step: 0.01, value: state.corp, format: (v) => UI.pct(v, 0), onInput: (v) => { state.corp = v; draw(); } });
+  const ctl2 = UI.$("#controls2");
+  UI.select(ctl2, { label: "Какие скидки давали менеджеры", value: state.logs, options: Object.keys(LOGS).map((k) => ({ value: k, label: LOGS[k].label })), onChange: (v) => { state.logs = v; draw(); } });
+  UI.select(ctl2, { label: "Вопрос продакта", value: state.q, options: ["5", "10", "15"].map((v) => ({ value: v, label: "что будет, если давать " + v + "% всем" })), onChange: (v) => { state.q = v; draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "truth", label: "Истина для всей аудитории" },
+    { key: "est", label: "Оценка по логам" },
+    { key: "bias", label: "Смещение" },
+    { key: "drop", label: "Выброшено из оценки" },
+  ]);
+
+  const chart = UI.chart(UI.$("#chart"), {
+    height: 300, title: "Оценка по логам при нарушении одного условия и всех сразу",
+    x: { domain: [-0.6, 3.6], ticks: [0, 1, 2, 3], format: (v) => ["только отбор по U", "только запрет корп.", "только версии", "всё вместе"][v] || "" },
+    y: { domain: [0, 0.15], format: (v) => UI.num(100 * v, 0) },
+  });
+  UI.legend(UI.$("#legend"), [
+    { label: "одно нарушение", color: "var(--context)", kind: "dot" },
+    { label: "все нарушения (текущие настройки)", color: "var(--series-1)", kind: "dot" },
+    { label: "истина для вопроса продакта", color: "var(--truth)", kind: "dash" },
+  ]);
+
+  const pp = (v) => (isFinite(v) ? UI.signed(100 * v, 2, " п.п.") : "нечем оценить");
+
+  function draw() {
+    const q = state.q;
+    const qMix = () => ({ [q]: 1 });
+    const cur = { gamma: state.gamma, ban: true, mix: LOGS[state.logs].mix };
+    const truth = truthAll(q);
+    const e = estimate(cur);
+    stats.set("truth", pp(truth));
+    stats.set("est", pp(e.est));
+    stats.set("bias", isFinite(e.est) ? UI.signed(100 * (e.est - truth), 2, " п.п.") : "—");
+    stats.set("drop", UI.pct(e.dropped, 0) + " аудитории");
+
+    // Предупреждения: какие условия нарушены
+    const warn = [];
+    if (state.gamma > 0) warn.push("Взаимозаменяемость нарушена: менеджеры чаще дают скидку тем, кто собирается уйти, а этого признака в логах нет.");
+    if (state.corp > 0) warn.push("Позитивность нарушена: корпоративным клиентам скидку не дают никогда; " + UI.pct(state.corp, 0) + " аудитории выпадает из оценки, и она отвечает про некорпоративных.");
+    const versions = Object.keys(LOGS[state.logs].mix(1)).concat(Object.keys(LOGS[state.logs].mix(0)));
+    if (!(versions.length === 2 && versions.every((v) => v === q))) warn.push("Согласованность: вопрос про «" + q + "% всем», а в логах " + LOGS[state.logs].label.replace("в логах ", "") + ". Оценка отвечает про другое воздействие.");
+    if (!warn.length) warn.push("Все три условия выполнены: оценка по логам совпадает с истиной.");
+    const ul = UI.$("#warn"); ul.innerHTML = ""; warn.forEach((t) => ul.appendChild(UI.el("li", { text: t })));
+
+    // Столбики: одно нарушение за раз и все вместе
+    const sc = [
+      { gamma: state.gamma, ban: false, mix: qMix },
+      { gamma: 0, ban: true, mix: qMix },
+      { gamma: 0, ban: false, mix: LOGS[state.logs].mix },
+      cur,
+    ].map((s) => estimate(s).est);
+    const vals = sc.concat([truth]).filter(isFinite);
+    const lo = Math.min(0, Math.min.apply(null, vals)) * 1.2, hi = Math.max(0.02, Math.max.apply(null, vals)) * 1.25;
+    chart.setY([lo, hi]);
+    chart.clear();
+    chart.bars(sc.map((v, i) => [i, isFinite(v) ? v : 0, i === 3 ? "--series-1" : "--context"]), { width: 0.6 });
+    sc.forEach((v, i) => chart.text(i, Math.max(0, isFinite(v) ? v : 0), pp(v), { anchor: "middle", dy: -6 }));
+    chart.hline(truth, { color: "var(--truth)" });
+    chart.hover((x) => {
+      const i = Math.round(x);
+      if (i < 0 || i > 3) return null;
+      const what = ["нарушена только взаимозаменяемость", "нарушена только позитивность", "нарушена только согласованность", "все нарушения сразу"][i];
+      return { x: i, html: "<b>" + what + "</b><br>оценка: " + pp(sc[i]) + "<br>истина: " + pp(truth) };
+    });
+
+    // Таблица слоёв
+    const tbl = UI.$("#strata"); tbl.innerHTML = "";
+    tbl.appendChild(UI.el("thead", {}, [UI.el("tr", {}, ["Слой", "Доля аудитории", "Получили скидку", "Эффект в слое по логам", "Истинный эффект «" + q + "% всем»"].map((h) => UI.el("th", { text: h })))]));
+    const body = UI.el("tbody");
+    STRATA.forEach(([reg, corp, name]) => {
+      const r = logsStratum(cur, reg, corp);
+      body.appendChild(UI.el("tr", {}, [
+        UI.el("td", { text: name }),
+        UI.el("td", { text: UI.pct(stratumShare(reg, corp), 1) }),
+        UI.el("td", { text: UI.pct(r.share, 1) }),
+        UI.el("td", { class: r.ok ? "" : "na", text: r.ok ? pp(r.eff) : "нет получивших" }),
+        UI.el("td", { text: pp(truthStratum(q, reg, corp)) }),
+      ]));
+    });
+    tbl.appendChild(body);
+  }
+  draw();
+})();
+</script>
+</body>
+</html>

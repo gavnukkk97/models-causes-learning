@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>К2. Случайный лес и бустинг — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>К2. Лес и бустинг: дерево за деревом</h1>
+  <p class="lead">Модель предсказывает отмену брони по одному признаку — сколько дней до заезда. Лес усредняет большие деревья, бустинг складывает маленькие. Добавляйте деревья и смотрите, как меняется кривая и что происходит с ошибкой.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div class="controls" id="buttons"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="curve"></div>
+    <div id="legend1"></div>
+  </div>
+
+  <div class="card">
+    <div id="err"></div>
+    <div id="legend2"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Выберите бустинг с шагом 0,3 и ведите число деревьев от 1 до 200. Где ошибка на новых бронях минимальна? Как в этот момент выглядит кривая и что с ней происходит дальше?<br>
+      2. Уменьшите шаг до 0,05. Куда сдвинулся минимум? Стал ли он ниже?<br>
+      3. Переключитесь на лес и снова добавляйте деревья. Есть ли число, после которого становится хуже?
+    </div>
+    <p class="note" style="margin-top:10px">Обучение — 500 броней. Ошибка — средний квадрат разницы между обещанной вероятностью и исходом. Деревья леса растут до листа в 5 броней; признак один, поэтому случайного выбора признаков здесь нет и лес совпадает с бэггингом. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "К2", lesson: "course/tracks/tabular/lesson-k2.md" });
+
+  const N = 500, G = 121, MMAX = 200, MIN_LEAF = 5;
+  const RATES = [0.02, 0.05, 0.1, 0.3, 1];
+  const state = { model: "boost", trees: 10, rateIdx: 3, depth: 2, seed: 5 };
+  const truth = Array.from({ length: G }, (_, x) => 0.08 + 0.42 * UI.logistic((x - 34) / 3.5) - 0.2 * UI.logistic((x - 88) / 4));
+  const CEIL = UI.mean(truth.map((p) => p * (1 - p)));
+
+  // Глубина брони — целое число дней, поэтому данные сводятся к 121 корзине: сколько броней и сколько отмен.
+  let ids, cnt, sum, y;
+  function makeData() {
+    const r = UI.rng(state.seed * 37 + 11);
+    ids = new Int32Array(N); y = new Uint8Array(N); cnt = new Float64Array(G); sum = new Float64Array(G);
+    for (let i = 0; i < N; i++) {
+      const x = r.int(0, G - 1); ids[i] = x; y[i] = r.uniform() < truth[x] ? 1 : 0;
+      cnt[x]++; sum[x] += y[i];
+    }
+  }
+
+  // Дерево по корзинам: c — веса, s — суммы цели, h — знаменатель значения листа. Пишет ответ листа в out.
+  function tree(c, s, h, depth, minLeaf, out) {
+    const C = new Float64Array(G + 1), S = new Float64Array(G + 1), H = new Float64Array(G + 1);
+    for (let i = 0; i < G; i++) { C[i + 1] = C[i] + c[i]; S[i + 1] = S[i] + s[i]; H[i + 1] = H[i] + h[i]; }
+    (function rec(a, b, d) {
+      const ct = C[b] - C[a], st = S[b] - S[a];
+      let best = ct > 0 ? st * st / ct + 1e-9 : Infinity, k = -1;
+      if (d > 0) for (let i = a + 1; i < b; i++) {
+        if (c[i - 1] === 0) continue;                       // порог ставим только после непустой корзины
+        const cl = C[i] - C[a], cr = ct - cl;
+        if (cl < minLeaf || cr < minLeaf) continue;
+        const sl = S[i] - S[a], g = sl * sl / cl + (st - sl) * (st - sl) / cr;
+        if (g > best) { best = g; k = i; }
+      }
+      if (k > 0) {                                          // порог — посередине между соседними непустыми корзинами
+        let j = k; while (j < b - 1 && c[j] === 0) j++;
+        const m = Math.ceil((k - 1 + j) / 2);
+        rec(a, Math.max(m, a + 1), d - 1); rec(Math.max(m, a + 1), b, d - 1);
+        return;
+      }
+      const ht = H[b] - H[a], v = ht > 1e-9 ? st / ht : 0;
+      for (let i = a; i < b; i++) out[i] = v;
+    })(0, G, depth);
+  }
+
+  let stages = [], curve = [];
+  function fit() {
+    stages = []; curve = [];
+    const out = new Float64Array(G);
+    if (state.model === "boost") {
+      const rate = RATES[state.rateIdx], p0 = UI.sum(Array.from(sum)) / N;
+      const F = new Float64Array(G).fill(UI.logit(p0)), s = new Float64Array(G), h = new Float64Array(G);
+      for (let m = 0; m < MMAX; m++) {
+        for (let i = 0; i < G; i++) { const p = UI.logistic(F[i]); s[i] = sum[i] - cnt[i] * p; h[i] = cnt[i] * p * (1 - p); }
+        tree(cnt, s, h, state.depth, MIN_LEAF, out);
+        const st = new Float64Array(G);
+        for (let i = 0; i < G; i++) { F[i] += rate * Math.max(-8, Math.min(8, out[i])); st[i] = UI.logistic(F[i]); }
+        stages.push(st);
+      }
+    } else {
+      const r = UI.rng(state.seed * 91 + 3), acc = new Float64Array(G);
+      for (let m = 0; m < MMAX; m++) {
+        const c = new Float64Array(G), s = new Float64Array(G);
+        for (let i = 0; i < N; i++) { const j = r.int(0, N - 1); c[ids[j]]++; s[ids[j]] += y[j]; }
+        tree(c, s, c, 30, MIN_LEAF, out);
+        const st = new Float64Array(G);
+        for (let i = 0; i < G; i++) { acc[i] += out[i]; st[i] = acc[i] / (m + 1); }
+        stages.push(st);
+      }
+    }
+    stages.forEach((p, m) => {
+      let a = 0, b = 0;
+      for (let i = 0; i < G; i++) { a += sum[i] * (1 - p[i]) ** 2 + (cnt[i] - sum[i]) * p[i] ** 2; b += (p[i] - truth[i]) ** 2; }
+      curve.push([m + 1, a / N, CEIL + b / G]);
+    });
+  }
+
+  // ---------- элементы управления ----------
+  const ctl = UI.$("#controls");
+  UI.select(ctl, { label: "Модель", value: state.model, options: [{ value: "boost", label: "бустинг" }, { value: "forest", label: "случайный лес" }], onChange: (v) => { state.model = v; toggle(); fit(); draw(); } });
+  UI.slider(ctl, { label: "Число деревьев", min: 1, max: MMAX, step: 1, value: state.trees, onInput: (v) => { state.trees = v; draw(); } });
+  const rate = UI.slider(ctl, { label: "Шаг обучения (бустинг)", min: 0, max: RATES.length - 1, step: 1, value: state.rateIdx, format: (v) => UI.num(RATES[v], RATES[v] < 0.1 ? 2 : RATES[v] < 1 ? 1 : 0), onInput: (v) => { state.rateIdx = v; fit(); draw(); } });
+  const depth = UI.slider(ctl, { label: "Глубина дерева (бустинг)", min: 1, max: 5, step: 1, value: state.depth, onInput: (v) => { state.depth = v; fit(); draw(); } });
+  function toggle() { [rate, depth].forEach((c) => { c.input.disabled = state.model !== "boost"; c.el.style.opacity = state.model === "boost" ? 1 : 0.45; }); }
+  UI.button(UI.$("#buttons"), { label: "Другие 500 броней", primary: true, onClick: () => { state.seed += 1; makeData(); fit(); draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "train", label: "Ошибка на обучении" },
+    { key: "new", label: "Ошибка на новых бронях" },
+    { key: "best", label: "Лучшее число деревьев" },
+    { key: "bestErr", label: "Ошибка при нём" },
+  ]);
+
+  const plot = UI.chart(UI.$("#curve"), {
+    height: 320, title: "Вероятность отмены",
+    x: { domain: [0, 120], label: "дней до заезда" },
+    y: { domain: [0, 1], label: "вероятность отмены", format: (v) => UI.pct(v, 0) },
+  });
+  UI.legend(UI.$("#legend1"), [
+    { label: "модель", color: "var(--series-1)", kind: "line" },
+    { label: "истинная вероятность", color: "var(--truth)", kind: "dash" },
+    { label: "доля отмен в обучении, по 5 дней", color: "var(--context)", kind: "dot" },
+  ]);
+  const err = UI.chart(UI.$("#err"), {
+    height: 270, title: "Ошибка и число деревьев",
+    x: { domain: [1, MMAX], label: "число деревьев", ticks: [1, 50, 100, 150, 200] },
+    y: { domain: [0.1, 0.26], label: "ошибка вероятности" },
+  });
+  UI.legend(UI.$("#legend2"), [
+    { label: "новые брони", color: "var(--series-1)", kind: "line" },
+    { label: "брони, на которых учились", color: "var(--context)", kind: "line" },
+    { label: "лучшее число деревьев", color: "var(--series-2)", kind: "dot" },
+    { label: "потолок", color: "var(--truth)", kind: "dash" },
+  ]);
+
+  function draw() {
+    const p = stages[state.trees - 1], row = curve[state.trees - 1];
+    const best = curve.reduce((a, b) => (b[2] < a[2] ? b : a));
+    stats.set("train", UI.num(row[1], 3));
+    stats.set("new", UI.num(row[2], 3));
+    stats.set("best", String(best[0]));
+    stats.set("bestErr", UI.num(best[2], 3));
+
+    plot.clear();
+    const bins = [];
+    for (let a = 0; a < G; a += 5) {
+      let c = 0, s = 0;
+      for (let i = a; i < Math.min(G, a + 5); i++) { c += cnt[i]; s += sum[i]; }
+      if (c > 0) bins.push([Math.min(120, a + 2), s / c]);
+    }
+    plot.points(bins, { color: "--context", r: 4 });
+    const step = [];
+    for (let i = 0; i < G; i++) { step.push([Math.max(0, i - 0.5), p[i]], [Math.min(120, i + 0.5), p[i]]); }
+    plot.line(step, { color: "--series-1", width: 2.2 });
+    plot.line(truth.map((v, i) => [i, v]), { color: "var(--truth)", dash: "6 4", width: 1.8, top: true });
+    plot.hover((x) => {
+      const i = Math.max(0, Math.min(G - 1, Math.round(x)));
+      return { x: i, html: "<b>" + i + " дн. до заезда</b><br>модель: " + UI.pct(p[i], 0) + "<br>истина: " + UI.pct(truth[i], 0) };
+    });
+
+    const vals = curve.flatMap((c) => [c[1], c[2]]).concat(CEIL);
+    err.setY([Math.floor(Math.min.apply(null, vals) * 50) / 50, Math.ceil(Math.max.apply(null, vals) * 50) / 50]);
+    err.clear();
+    err.hline(CEIL, { color: "var(--truth)" });
+    err.line(curve.map((c) => [c[0], c[1]]), { color: "--context" });
+    err.line(curve.map((c) => [c[0], c[2]]), { color: "--series-1" });
+    err.vline(state.trees, { color: "var(--axis)", dash: "3 3" });
+    err.points([[best[0], best[2]]], { color: "--series-2", r: 6 });
+    err.points([[state.trees, row[2]]], { color: "--series-1", r: 5 });
+    err.hover((x) => {
+      const c = curve[Math.max(0, Math.min(MMAX - 1, Math.round(x) - 1))];
+      return { x: c[0], html: "<b>деревьев: " + c[0] + "</b><br>на новых: " + UI.num(c[2], 3) + "<br>на обучении: " + UI.num(c[1], 3) };
+    });
+  }
+
+  toggle(); makeData(); fit(); draw();
+})();
+</script>
+</body>
+</html>

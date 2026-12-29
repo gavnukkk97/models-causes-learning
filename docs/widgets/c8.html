@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>П8. Время ноль и бессмертное время — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>П8. Время ноль и бессмертное время</h1>
+  <p class="lead">Программа лояльности «Чемодана»: каждую неделю часть активных пользователей вступает в неё, часть уходит. Вопрос — удерживает ли программа. Двигайте окно K и выбирайте дизайн анализа: при программе без эффекта наивное сравнение всё равно показывает эффект, и он растёт вместе с окном.</p>
+
+  <div class="card">
+    <div class="controls" id="c1"></div>
+    <div class="controls" id="c2"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="curves"></div>
+    <div id="legend1"></div>
+    <p class="note" id="curvesNote"></p>
+  </div>
+
+  <div class="card">
+    <div id="byK"></div>
+    <div id="legend2"></div>
+    <p class="note">Оценка эффекта на долю активных к 26-й неделе при каждом K для трёх дизайнов. Пунктир — истинный эффект в испытании с временем ноль K: «вступить на неделе K» против «не вступать на неделе K». При отношении рисков 1 он равен нулю при любом K.</p>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. При отношении рисков 1 двигайте окно K в наивном дизайне: эффект появляется из ниоткуда и растёт с K. На кривых видно, почему: первые недели вступившие уйти не могли.<br>
+      2. Переключите дизайн на лэндмарк и на испытание: при отношении рисков 1 оценка равна нулю при любом K.<br>
+      3. Поставьте отношение рисков 0,7: во сколько раз наивный дизайн преувеличивает эффект при K = 10? Что будет, если вступают чаще?
+    </div>
+    <p class="note" style="margin-top:10px">Модель мира: все пользователи одинаковые, конфаундеров нет. В начале каждой недели активный пользователь, ещё не вступивший в программу, вступает с заданной вероятностью; затем уходит с недельной вероятностью оттока (у вступивших она умножена на отношение рисков). Вступление необратимо, наблюдаем 26 недель. Все величины посчитаны точно, без случайного шума. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "П8", lesson: "course/tracks/causal/lesson-c8.md" });
+
+  const T = 26;
+  const state = { K: 8, hr: 1, h: 0.05, j: 0.03, design: "naive" };
+  const c1 = UI.$("#c1"), c2 = UI.$("#c2");
+  UI.slider(c1, { label: "Окно / время ноль K, недель", min: 1, max: 20, step: 1, value: state.K, onInput: (v) => { state.K = v; draw(); } });
+  UI.slider(c1, { label: "Отношение рисков ухода: вступившие / нет", min: 0.5, max: 1.5, step: 0.05, value: state.hr, format: (v) => UI.num(v, 2), onInput: (v) => { state.hr = v; draw(); } });
+  UI.select(c1, {
+    label: "Дизайн анализа", value: state.design,
+    options: [
+      { value: "naive", label: "наивный: вступил в первые K недель, отсчёт с недели 0" },
+      { value: "landmark", label: "лэндмарк: активные на неделе K, вступил до K" },
+      { value: "trial", label: "испытание: время ноль K, вступил на неделе K" },
+    ],
+    onChange: (v) => { state.design = v; draw(); },
+  });
+  UI.slider(c2, { label: "Недельная вероятность ухода", min: 0.01, max: 0.1, step: 0.005, value: state.h, format: (v) => UI.pct(v, 1), onInput: (v) => { state.h = v; draw(); } });
+  UI.slider(c2, { label: "Недельная вероятность вступить", min: 0.01, max: 0.1, step: 0.005, value: state.j, format: (v) => UI.pct(v, 1), onInput: (v) => { state.j = v; draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "est", label: "Оценка эффекта, п.п." },
+    { key: "truth", label: "Истина в испытании, п.п." },
+    { key: "imm", label: "Бессмертное время у вступивших" },
+    { key: "share", label: "Доля «вступивших»" },
+  ]);
+
+  const curves = UI.chart(UI.$("#curves"), {
+    height: 300, title: "Доля ещё активных: «вступили» и «не вступили»",
+    x: { domain: [0, T], label: "неделя от начала логов" },
+    y: { domain: [0, 1], label: "доля активных", format: (v) => UI.pct(v, 0) },
+  });
+  UI.legend(UI.$("#legend1"), [
+    { label: "вступили", color: "var(--series-1)", kind: "line" },
+    { label: "не вступили", color: "var(--context)", kind: "line" },
+    { label: "бессмертное время (наивный дизайн)", color: "var(--series-2)", kind: "area" },
+  ]);
+  const byK = UI.chart(UI.$("#byK"), {
+    height: 280, title: "Оценка эффекта в зависимости от K",
+    x: { domain: [1, 20], label: "окно / время ноль K, недель" },
+    y: { domain: [-5, 40], label: "эффект, п.п.", format: (v) => UI.num(v, 0) },
+  });
+  UI.legend(UI.$("#legend2"), [
+    { label: "наивный", color: "var(--series-2)", kind: "line" },
+    { label: "лэндмарк", color: "var(--series-1)", kind: "line" },
+    { label: "испытание", color: "var(--series-3)", kind: "line" },
+    { label: "истина в испытании", color: "var(--truth)", kind: "dash" },
+  ]);
+
+  // ---- точная динамика состояний ----
+  function world() {
+    const h0 = state.h, h1 = Math.min(1, state.h * state.hr), j = state.j;
+    const U = [1];                                  // активен и не вступил в начале недели t
+    for (let t = 0; t < T; t++) U.push(U[t] * (1 - j) * (1 - h0));
+    // Доля активных в начале недели t (= к концу недели t − 1) среди вступивших на неделе s
+    const aliveJ = (s, t) => (t <= s ? 1 : Math.pow(1 - h1, t - s));
+    // Активен и не вступил на неделе start: дальше вступает как обычно; forced — на неделе start точно не вступает
+    function natural(start, forced) {
+      const out = [1];
+      let u = 1, v = 0;
+      for (let t = start; t < T; t++) {
+        const nj = t === start && forced ? 0 : u * j;
+        u = (u - nj) * (1 - h0);
+        v = (v + nj) * (1 - h1);
+        out.push(u + v);
+      }
+      return out;                                   // индекс 0 — неделя start, последний — неделя T
+    }
+    return { h0, h1, j, U, aliveJ, natural };
+  }
+
+  function estimate(W, K, design) {
+    const { j, U, aliveJ, natural, h1 } = W;
+    const tr = natural(K, true), S1 = Math.pow(1 - h1, T - K);
+    const truth = S1 - tr[tr.length - 1];
+    if (design === "naive") {
+      let pA = 0; const A = new Array(T + 1).fill(0);
+      for (let s = 0; s < K; s++) { pA += U[s] * j; for (let t = 0; t <= T; t++) A[t] += U[s] * j * aliveJ(s, t); }
+      const all = [];
+      for (let t = 0; t <= T; t++) { let a = U[t]; for (let s = 0; s < t; s++) a += U[s] * j * aliveJ(s, t); all.push(a); }
+      const SA = A.map((v) => v / pA), SB = all.map((v, t) => (v - A[t]) / (1 - pA));
+      let imm = 0; for (let s = 0; s < K; s++) imm += U[s] * j * s;
+      return { est: SA[T] - SB[T], truth, SA, SB, x0: 0, imm: imm / pA, share: pA };
+    }
+    if (design === "landmark") {
+      let mA = 0; for (let s = 0; s < K; s++) mA += U[s] * j * aliveJ(s, K);
+      const SA = [], nat = natural(K, false);
+      for (let t = K; t <= T; t++) SA.push(Math.pow(1 - h1, t - K));
+      return { est: SA[SA.length - 1] - nat[nat.length - 1], truth, SA, SB: nat, x0: K, imm: 0, share: mA / (mA + U[K]) };
+    }
+    const SA = []; for (let t = K; t <= T; t++) SA.push(Math.pow(1 - h1, t - K));
+    return { est: S1 - tr[tr.length - 1], truth, SA, SB: tr, x0: K, imm: 0, share: j };
+  }
+
+  function draw() {
+    const W = world(), K = state.K;
+    const r = estimate(W, K, state.design);
+    const sg = (v) => UI.signed(Math.abs(v) < 0.05 ? 0 : v, 1);
+    stats.set("est", sg(100 * r.est));
+    stats.set("truth", sg(100 * r.truth));
+    stats.set("imm", state.design === "naive" ? UI.num(r.imm, 1) + " нед." : "нет");
+    stats.set("share", UI.pct(r.share, 1));
+
+    // Кривые удержания
+    curves.clear();
+    if (state.design === "naive") curves.rect(0, 0, K, 1, { color: "--series-2", opacity: 0.12 });
+    const xs = r.SA.map((_, i) => r.x0 + i);
+    curves.line(xs.map((x, i) => [x, r.SB[i]]), { color: "--context", width: 2.5 });
+    curves.line(xs.map((x, i) => [x, r.SA[i]]), { color: "--series-1", width: 2.5 });
+    curves.vline(K, { color: "var(--text-secondary)", label: state.design === "naive" ? "конец окна K" : "время ноль K" });
+    curves.points([[T, r.SA[r.SA.length - 1], "--series-1"], [T, r.SB[r.SB.length - 1], "--context"]], { r: 4.5, top: true });
+    curves.text(T, r.SA[r.SA.length - 1], UI.pct(r.SA[r.SA.length - 1], 0), { anchor: "end", dx: -8, dy: -8 });
+    curves.text(T, r.SB[r.SB.length - 1], UI.pct(r.SB[r.SB.length - 1], 0), { anchor: "end", dx: -8, dy: 16 });
+    curves.hover((x) => {
+      const i = Math.round(x) - r.x0;
+      if (i < 0 || i >= xs.length) return null;
+      return { x: xs[i], html: "<b>неделя " + xs[i] + "</b><br>вступили: " + UI.pct(r.SA[i], 1) + "<br>не вступили: " + UI.pct(r.SB[i], 1) };
+    });
+    UI.$("#curvesNote").textContent = state.design === "naive"
+      ? "Наивный дизайн: обе группы отсчитываются с недели 0, но «вступивших» определяют по первым K неделям. Чтобы вступить на неделе s, надо до неё не уйти — у вступивших оранжевая полоса бессмертного времени."
+      : state.design === "landmark"
+        ? "Лэндмарк: берём только активных в начале недели K и отсчитываем от неё. «Вступили» — вступили до K, «не вступили» — не вступили до K (могут вступить позже)."
+        : "Испытание: включаем активных и ещё не вступивших в начале недели K. «Вступили» — вступили на неделе K, «не вступили» — не вступили на неделе K (могут вступить позже, это ITT). Время ноль одно для обеих групп.";
+
+    // Оценка от K для трёх дизайнов
+    const Ks = []; for (let k = 1; k <= 20; k++) Ks.push(k);
+    const lines = {};
+    ["naive", "landmark", "trial"].forEach((d) => { lines[d] = Ks.map((k) => [k, 100 * estimate(W, k, d).est]); });
+    const tl = Ks.map((k) => [k, 100 * estimate(W, k, "trial").truth]);
+    const ys = [].concat(lines.naive, lines.landmark, lines.trial).map((p) => p[1]);
+    byK.setY([Math.min(-5, Math.floor(Math.min.apply(null, ys) / 5) * 5), Math.max(10, Math.ceil(Math.max.apply(null, ys) / 5) * 5)]);
+    byK.clear();
+    byK.hline(0, { color: "var(--text-secondary)", dash: "", width: 1 });
+    const col = { naive: "--series-2", landmark: "--series-1", trial: "--series-3" };
+    ["naive", "landmark", "trial"].forEach((d) => byK.line(lines[d], { color: col[d], width: d === state.design ? 3 : 1.6, opacity: d === state.design ? 1 : 0.45 }));
+    byK.line(tl, { color: "--truth", width: 1.5, dash: "5 4" });
+    byK.vline(K, { color: "var(--text-secondary)" });
+    byK.points([[K, 100 * r.est, col[state.design]]], { r: 5.5, top: true });
+    byK.hover((x) => {
+      const k = Math.round(x);
+      if (k < 1 || k > 20) return null;
+      return { x: k, html: "<b>K = " + k + "</b><br>наивный: " + UI.signed(lines.naive[k - 1][1], 1, " п.п.") + "<br>лэндмарк: " + UI.signed(lines.landmark[k - 1][1], 1, " п.п.") + "<br>испытание: " + UI.signed(lines.trial[k - 1][1], 1, " п.п.") + "<br>истина в испытании: " + UI.signed(tl[k - 1][1], 1, " п.п.") };
+    });
+  }
+  draw();
+})();
+</script>
+</body>
+</html>

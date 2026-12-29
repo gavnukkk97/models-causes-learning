@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>П2. Псевдопопуляция IPW — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>П2. Псевдопопуляция IPW</h1>
+  <p class="lead">Промокод «−1 500 ₽ на вторую поездку» разыгрывают случайно, но с разной вероятностью для новичков и постоянных. Меняйте вероятности и размер аудитории: смотрите, как IPW «размножает» редких пользователей и как ведут себя наивная разность, стандартизация и IPW.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div class="controls" id="buttons"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="cells"></div>
+    <div id="cells-legend"></div>
+    <p class="note">Вес = 1 / P(фактическое воздействие | сегмент). В псевдопопуляции каждый пользователь встречается и с промокодом, и без, а доля новичков в обеих ветках — как во всей аудитории.</p>
+  </div>
+
+  <div class="card">
+    <div id="hist"></div>
+    <div id="hist-legend"></div>
+    <p class="note" id="hist-note"></p>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Сдвиньте вероятности промокода к 50% и 50%. Что происходит с наивной разностью и с весами?<br>
+      2. Опустите «промокод новичкам» до 2–3%. Сколько людей «представляет» каждый новичок с промокодом и что стало с шириной распределения оценок?<br>
+      3. Уменьшите аудиторию до 200 человек и опускайте долю промокода у новичков, пока в выборке не останется ни одного новичка с промокодом. Что тогда говорит стандартизация?
+    </div>
+    <p class="note" style="margin-top:10px">Новичков 60%, постоянных 40%. Повторная бронь за 60 дней: у новичков 10% без промокода и 20% с ним, у постоянных 30% и 45%. Истинный средний эффект — 12 п.п. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "П2", lesson: "course/tracks/causal/lesson-c2.md" });
+
+  const SHARE_NEW = 0.6;
+  const RISK = { new: [0.10, 0.20], reg: [0.30, 0.45] };   // [без промокода, с промокодом]
+  const TRUE_ACE = SHARE_NEW * (RISK.new[1] - RISK.new[0]) + (1 - SHARE_NEW) * (RISK.reg[1] - RISK.reg[0]);
+  const REPS = 300;
+  const state = { pNew: 0.2, pReg: 0.7, n: 1000, seed: 1 };
+
+  /* ---------- одна аудитория: счётчики в четырёх клетках ---------- */
+  function sample(rng, n) {
+    const nNew = rng.binomial(n, SHARE_NEW), nReg = n - nNew;
+    const tN = rng.binomial(nNew, state.pNew), tR = rng.binomial(nReg, state.pReg);
+    const c = { nNew, nReg, tN, cN: nNew - tN, tR, cR: nReg - tR };
+    c.yTN = rng.binomial(c.tN, RISK.new[1]); c.yCN = rng.binomial(c.cN, RISK.new[0]);
+    c.yTR = rng.binomial(c.tR, RISK.reg[1]); c.yCR = rng.binomial(c.cR, RISK.reg[0]);
+    return c;
+  }
+  function estimate(c, n) {
+    const naive = (c.yTN + c.yTR) / (c.tN + c.tR) - (c.yCN + c.yCR) / (c.cN + c.cR);
+    const ok = c.tN > 0 && c.cN > 0 && c.tR > 0 && c.cR > 0;
+    const std = ok ? (c.nNew / n) * (c.yTN / c.tN - c.yCN / c.cN) + (c.nReg / n) * (c.yTR / c.tR - c.yCR / c.cR) : NaN;
+    // IPW с вероятностями из дизайна (Хорвиц — Томпсон)
+    const ipw = (c.yTN / state.pNew + c.yTR / state.pReg) / n - (c.yCN / (1 - state.pNew) + c.yCR / (1 - state.pReg)) / n;
+    return { naive, std, ipw };
+  }
+
+  /* ---------- элементы управления ---------- */
+  const ctl = UI.$("#controls");
+  UI.slider(ctl, { label: "Промокод новичкам", min: 0.01, max: 0.99, step: 0.01, value: state.pNew, format: (v) => UI.pct(v, 0), onInput: (v) => { state.pNew = v; draw(); } });
+  UI.slider(ctl, { label: "Промокод постоянным", min: 0.01, max: 0.99, step: 0.01, value: state.pReg, format: (v) => UI.pct(v, 0), onInput: (v) => { state.pReg = v; draw(); } });
+  UI.select(ctl, {
+    label: "Пользователей в аудитории", value: state.n,
+    options: [200, 1000, 5000, 20000].map((v) => ({ value: v, label: UI.num(v) })),
+    onChange: (v) => { state.n = Number(v); draw(); },
+  });
+  UI.button(UI.$("#buttons"), { label: "Новая выборка", onClick: () => { state.seed += 1; draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "naive", label: "Наивная разность" },
+    { key: "std", label: "Стандартизация" },
+    { key: "ipw", label: "IPW" },
+    { key: "w", label: "Самый большой вес" },
+  ]);
+
+  const cellsChart = UI.chart(UI.$("#cells"), {
+    height: 290, title: "Четыре клетки: людей в логах и в псевдопопуляции",
+    x: { domain: [-0.6, 3.6], ticks: [0, 1, 2, 3], format: (v) => ["новички без", "новички с промокодом", "постоянные без", "постоянные с промокодом"][v] || "" },
+    y: { domain: [0, 1] },
+  });
+  UI.legend(UI.$("#cells-legend"), [
+    { label: "в логах", color: "var(--context)", kind: "dot" },
+    { label: "в псевдопопуляции (взвешено)", color: "var(--series-1)", kind: "dot" },
+  ]);
+
+  const LO = -0.15, HI = 0.45, BW = 0.005;
+  const hist = UI.chart(UI.$("#hist"), {
+    height: 270, title: "300 повторов эксперимента: оценки эффекта",
+    x: { domain: [LO, HI], label: "оценка среднего эффекта, п.п.", format: (v) => UI.num(100 * v, 0) },
+    y: { domain: [0, 1], hide: true },
+  });
+  UI.legend(UI.$("#hist-legend"), [
+    { label: "наивная разность", color: "var(--context)", kind: "dot" },
+    { label: "стандартизация", color: "var(--series-1)", kind: "dot" },
+    { label: "IPW", color: "var(--series-2)", kind: "line" },
+    { label: "истинный эффект", color: "var(--truth)", kind: "dash" },
+  ]);
+
+  const fmtPP = (v) => (isFinite(v) ? UI.signed(100 * v, 1, " п.п.") : "нельзя посчитать");
+
+  function counts(arr) {
+    const nb = Math.round((HI - LO) / BW), out = new Array(nb).fill(0);
+    arr.forEach((e) => { const b = Math.floor((e - LO) / BW); if (b >= 0 && b < nb) out[b]++; });
+    return out;
+  }
+
+  function draw() {
+    const n = state.n;
+    const c = sample(UI.rng(100 + state.seed), n);
+    const e = estimate(c, n);
+    const w = { cN: 1 / (1 - state.pNew), tN: 1 / state.pNew, cR: 1 / (1 - state.pReg), tR: 1 / state.pReg };
+    const cellsArr = [["cN", "новички без промокода"], ["tN", "новички с промокодом"], ["cR", "постоянные без промокода"], ["tR", "постоянные с промокодом"]];
+    const wMaxKey = cellsArr.reduce((b, k) => (w[k[0]] > w[b[0]] ? k : b));
+
+    stats.set("naive", fmtPP(e.naive));
+    stats.set("std", fmtPP(e.std));
+    stats.set("ipw", fmtPP(e.ipw));
+    const SHORT = { cN: "новичок без", tN: "новичок с промокодом", cR: "постоянный без", tR: "постоянный с промокодом" };
+    stats.set("w", UI.num(w[wMaxKey[0]], 1) + " — " + SHORT[wMaxKey[0]]);
+
+    // Клетки: в логах и взвешенные
+    const pseudo = cellsArr.map((k) => c[k[0]] * w[k[0]]);
+    const ymax = Math.max(1, Math.max.apply(null, pseudo.concat(cellsArr.map((k) => c[k[0]])))) * 1.18;
+    cellsChart.setY([0, ymax]);
+    cellsChart.clear();
+    cellsArr.forEach((k, i) => {
+      const real = c[k[0]], ps = pseudo[i];
+      cellsChart.bars([[i - 0.19, real, "--context"], [i + 0.19, ps, "--series-1"]], { width: 0.36 });
+      cellsChart.text(i - 0.19, real, UI.num(real), { anchor: "middle", dy: -6, cls: "dlabel secondary" });
+      cellsChart.text(i + 0.19, ps, UI.num(ps), { anchor: "middle", dy: -20 });
+      cellsChart.text(i + 0.19, ps, "×" + UI.num(w[k[0]], w[k[0]] < 10 ? 2 : 0), { anchor: "middle", dy: -6, cls: "dlabel secondary" });
+    });
+    cellsChart.hover((x) => {
+      const i = Math.round(x);
+      if (i < 0 || i > 3) return null;
+      const k = cellsArr[i];
+      return { x: i, html: "<b>" + k[1] + "</b><br>в логах: " + UI.num(c[k[0]]) + "<br>вес: " + UI.num(w[k[0]], 2) + "<br>в псевдопопуляции: " + UI.num(pseudo[i]) };
+    });
+
+    // 300 повторов эксперимента
+    const rng = UI.rng(7000 + state.seed);
+    const naive = [], std = [], ipw = [];
+    let fails = 0;
+    for (let r = 0; r < REPS; r++) {
+      const s = sample(rng, n), q = estimate(s, n);
+      if (isFinite(q.naive)) naive.push(q.naive);
+      if (isFinite(q.std)) std.push(q.std); else fails++;
+      ipw.push(q.ipw);
+    }
+    const hN = counts(naive), hS = counts(std), hI = counts(ipw);
+    const top = Math.max(1, Math.max.apply(null, hN.concat(hS, hI))) * 1.12;
+    hist.setY([0, top]);
+    hist.clear();
+    const xs = hN.map((_, b) => LO + (b + 0.5) * BW);
+    hist.bars(xs.map((x, b) => [x, hN[b]]), { width: BW, gap: 0.5, color: "--context", opacity: 0.8 });
+    hist.bars(xs.map((x, b) => [x, hS[b]]), { width: BW, gap: 0.5, color: "--series-1", opacity: 0.75 });
+    const step = [];
+    hI.forEach((v, b) => { step.push([LO + b * BW, v]); step.push([LO + (b + 1) * BW, v]); });
+    hist.line(step, { color: "--series-2", width: 1.6 });
+    hist.vline(TRUE_ACE, { color: "var(--truth)", label: "истина +12 п.п." });
+    const sd = (a) => (a.length > 1 ? UI.sd(a) : NaN);
+    UI.$("#hist-note").textContent =
+      "Разброс (sd): наивная разность " + UI.num(100 * sd(naive), 1) + " п.п., стандартизация " + UI.num(100 * sd(std), 1) +
+      " п.п., IPW " + UI.num(100 * sd(ipw), 1) + " п.п. " +
+      (fails ? "В " + fails + " из " + REPS + " повторов стандартизация невозможна: в каком-то сегменте нет получивших промокод или не получивших — нарушена позитивность." : "Во всех повторах в каждом сегменте есть и получившие промокод, и не получившие.");
+    hist.hover((x) => {
+      const b = Math.floor((x - LO) / BW);
+      if (b < 0 || b >= hN.length) return null;
+      return { x: xs[b], html: "<b>" + UI.num(100 * (LO + b * BW), 1) + "…" + UI.num(100 * (LO + (b + 1) * BW), 1) + " п.п.</b><br>наивно: " + hN[b] + "<br>стандартизация: " + hS[b] + "<br>IPW: " + hI[b] };
+    });
+  }
+  draw();
+})();
+</script>
+</body>
+</html>

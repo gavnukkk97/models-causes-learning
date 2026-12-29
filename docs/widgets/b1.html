@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Б1. Сад расходящихся данных — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>Б1. Сад расходящихся данных</h1>
+  <p class="lead">Новое предложение «Ереван на выходные». Добавляйте посетителей карточки тура — бронь или отказ — и смотрите, как меняется апостериор конверсии и вероятность того, что предложение окупится.</p>
+
+  <div class="card">
+    <div class="controls" id="buttons"></div>
+    <div class="controls" id="controls"></div>
+    <div id="seq" class="note" style="min-height:1.5em;margin-bottom:6px"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="chart"></div>
+    <div id="legend"></div>
+  </div>
+
+  <div class="card">
+    <div id="worlds"></div>
+    <p class="note">Те же данные в упрощённой модели из раздела 1 урока: мешок из четырёх посетителей, пять возможных миров. Высота столбика — доля путей, которыми мир порождает наблюдённую последовательность (плоский априор).</p>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Нажимайте «+ бронь» и «+ отказ» по очереди. Как быстро сужается апостериор?<br>
+      2. Выберите априор «оптимист» и добавляйте по 50 случайных посетителей. Когда он перестаёт влиять на вероятность окупаемости?<br>
+      3. Включите «показать истину» после 100–200 посетителей. Попадает ли истинная конверсия в 89%-й интервал?
+    </div>
+    <p class="note" style="margin-top:10px">Случайные посетители генерируются с истинной конверсией 18% (её можно изменить ниже). Данные синтетические.</p>
+    <details><summary>Изменить истинную конверсию</summary><div class="controls" id="truthctl" style="margin-top:8px"></div></details>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "Б1", lesson: "course/tracks/bayes/lesson-b1.md" });
+
+  const PRIORS = {
+    hist: { label: "по истории Beta(3, 15)", a: 3, b: 15 },
+    flat: { label: "плоский Beta(1, 1)", a: 1, b: 1 },
+    opt: { label: "оптимист Beta(6, 6)", a: 6, b: 6 },
+  };
+  const state = { seq: [], prior: "hist", thr: 0.15, truth: 0.18, showTruth: false };
+  const rng = UI.rng(7);
+  const grid = UI.linspace(0.0005, 0.9995, 400);
+
+  const btns = UI.$("#buttons");
+  UI.button(btns, { label: "+ бронь", primary: true, onClick: () => add([1]) });
+  UI.button(btns, { label: "+ отказ", onClick: () => add([0]) });
+  UI.button(btns, { label: "+ 10 случайных", onClick: () => add(sim(10)) });
+  UI.button(btns, { label: "+ 50 случайных", onClick: () => add(sim(50)) });
+  UI.button(btns, { label: "Сброс", onClick: () => { state.seq = []; draw(); } });
+
+  const ctl = UI.$("#controls");
+  UI.select(ctl, {
+    label: "Априор", value: state.prior,
+    options: Object.keys(PRIORS).map((k) => ({ value: k, label: PRIORS[k].label })),
+    onChange: (v) => { state.prior = v; draw(); },
+  });
+  UI.slider(ctl, { label: "Порог окупаемости", min: 0.05, max: 0.4, step: 0.01, value: state.thr, format: (v) => UI.pct(v, 0), onInput: (v) => { state.thr = v; draw(); } });
+  UI.check(ctl, { label: "показать истину", checked: false, onChange: (v) => { state.showTruth = v; draw(); } });
+  UI.slider(UI.$("#truthctl"), { label: "Истинная конверсия", min: 0.02, max: 0.6, step: 0.01, value: state.truth, format: (v) => UI.pct(v, 0), onInput: (v) => { state.truth = v; } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "n", label: "Посетителей / броней" },
+    { key: "mean", label: "Среднее апостериора" },
+    { key: "ci", label: "89%-й интервал" },
+    { key: "p", label: "P(конверсия > порога)" },
+  ]);
+
+  const chart = UI.chart(UI.$("#chart"), {
+    height: 330, title: "Априор и апостериор конверсии",
+    x: { domain: [0, 1], label: "конверсия p", format: (v) => UI.pct(v, 0) },
+    y: { domain: [0, 1], hide: true },
+  });
+  UI.legend(UI.$("#legend"), [
+    { label: "априор", color: "var(--context)", kind: "dash" },
+    { label: "апостериор", color: "var(--series-1)", kind: "line" },
+    { label: "порог окупаемости", color: "var(--text-secondary)", kind: "dash" },
+  ]);
+
+  const worlds = UI.chart(UI.$("#worlds"), {
+    height: 230, title: "Пять миров: доля путей",
+    x: { domain: [-0.6, 4.6], ticks: [0, 1, 2, 3, 4], format: (v) => UI.pct(v / 4, 0), label: "мир: доля бронирующих в мешке из 4" },
+    y: { domain: [0, 1], format: (v) => UI.pct(v, 0) },
+  });
+
+  function sim(n) { const out = []; for (let i = 0; i < n; i++) out.push(rng.bernoulli(state.truth)); return out; }
+  function add(arr) { state.seq = state.seq.concat(arr); draw(); }
+
+  function draw() {
+    const n = state.seq.length, k = UI.sum(state.seq);
+    const pr = PRIORS[state.prior];
+    const a = pr.a + k, b = pr.b + n - k;
+    const prior = grid.map((x) => UI.betaPdf(x, pr.a, pr.b));
+    const post = grid.map((x) => UI.betaPdf(x, a, b));
+    const w = UI.normalize(post);
+    const lo = UI.gridQuantile(grid, w, 0.055), hi = UI.gridQuantile(grid, w, 0.945);
+    let pAbove = 0; grid.forEach((x, i) => { if (x > state.thr) pAbove += w[i]; });
+
+    // Последовательность: последние 40 наблюдений
+    const tail = state.seq.slice(-40).map((v) => (v ? "Б" : "Н")).join(" ");
+    UI.$("#seq").textContent = n ? (n > 40 ? "… " : "") + tail : "Пока нет данных: апостериор совпадает с априором.";
+
+    stats.set("n", UI.num(n) + " / " + UI.num(k));
+    stats.set("mean", UI.pct(a / (a + b), 1));
+    stats.set("ci", UI.pct(lo, 0) + " — " + UI.pct(hi, 0));
+    stats.set("p", UI.num(pAbove, 2));
+
+    // Масштаб по y: максимум из двух кривых
+    const ymax = Math.max(Math.max.apply(null, post), Math.max.apply(null, prior)) * 1.08;
+    const xmax = Math.min(1, Math.max(0.6, hi + 0.15, state.showTruth ? state.truth + 0.1 : 0));
+    chart.setY([0, ymax]);
+    chart.setX([0, xmax]);
+    chart.clear();
+    const pts = (ys) => grid.filter((x) => x <= xmax).map((x, i) => [x, ys[i]]);
+    // Закрашиваем область выше порога
+    const above = grid.map((x, i) => [x, post[i]]).filter((p) => p[0] >= state.thr && p[0] <= xmax);
+    if (above.length > 1) chart.area(above, { color: "--series-1", opacity: 0.22, base: 0 });
+    chart.line(pts(prior), { color: "--context", dash: "6 5" });
+    chart.line(pts(post), { color: "--series-1", width: 2.5 });
+    chart.vline(state.thr, { color: "var(--text-secondary)", label: "порог " + UI.pct(state.thr, 0) });
+    if (state.showTruth) chart.vline(state.truth, { color: "var(--truth)", dash: "2 3", label: "истина " + UI.pct(state.truth, 0), anchor: "end" });
+    chart.hover((x) => {
+      if (x < 0 || x > xmax) return null;
+      const i = Math.max(0, Math.min(grid.length - 1, Math.round(((x - grid[0]) / (grid[grid.length - 1] - grid[0])) * (grid.length - 1))));
+      return { x: grid[i], html: "<b>p = " + UI.pct(grid[i], 1) + "</b><br>априор: " + UI.num(prior[i], 2) + "<br>апостериор: " + UI.num(post[i], 2) };
+    });
+
+    // Пять миров: доля путей ∝ k^брони · (4 − k)^отказы
+    const logs = [0, 1, 2, 3, 4].map((kk) => {
+      const pb = kk / 4;
+      if ((pb === 0 && k > 0) || (pb === 1 && n - k > 0)) return -Infinity;
+      return (k ? k * Math.log(kk) : 0) + (n - k ? (n - k) * Math.log(4 - kk) : 0);
+    });
+    const mx = Math.max.apply(null, logs.filter(isFinite));
+    const sh = UI.normalize(logs.map((l) => (isFinite(l) ? Math.exp(l - mx) : 0)));
+    worlds.clear();
+    worlds.bars(sh.map((s, i) => [i, s]), { width: 0.7, color: "--series-1" });
+    sh.forEach((s, i) => worlds.text(i, s, UI.pct(s, s < 0.1 && s > 0 ? 1 : 0), { anchor: "middle", dy: -6 }));
+    worlds.hover((x) => {
+      const i = Math.round(x);
+      if (i < 0 || i > 4) return null;
+      return { x: i, html: "<b>мир " + UI.pct(i / 4, 0) + "</b><br>доля путей: " + UI.pct(sh[i], 1) };
+    });
+  }
+  draw();
+})();
+</script>
+</body>
+</html>

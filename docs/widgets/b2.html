@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Б2. Выборки из апостериора и прогноз — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>Б2. Выборки из апостериора и прогноз</h1>
+  <p class="lead">«Ереван на выходные». Задайте посетителей и брони — виджет достанет выборку из апостериора конверсии и ответит на вопросы подсчётом. Ниже — прогноз броней на следующую неделю и решение, сколько номеров выкупить у отеля.</p>
+
+  <div class="card">
+    <div class="controls" id="presets"></div>
+    <div class="controls" id="data"></div>
+    <div class="controls" id="post"></div>
+    <div id="stats1"></div>
+  </div>
+
+  <div class="card">
+    <div id="chart1"></div>
+    <div id="legend1"></div>
+  </div>
+
+  <div class="card">
+    <div class="controls" id="fc"></div>
+    <div id="stats2"></div>
+  </div>
+
+  <div class="card">
+    <div id="chart2"></div>
+    <div id="legend2"></div>
+    <p class="note">Прогноз: для каждого значения конверсии из выборки разыгрываем брони Binomial(посетители, p). Подстановка среднего — один бином при среднем p, только шум данных. Блок — квантиль прогноза, равный доле цены нехватки в сумме цен ошибок.</p>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Поставьте 0 броней из 7 и плоский априор, переключайте тип интервала. Почему перцентильный интервал не начинается с нуля?<br>
+      2. Уменьшите число выборок до 100 и нажмите «Новая выборка» несколько раз. Насколько гуляет P(p > порога)? Верните 10 000.<br>
+      3. Сравните 89%-й интервал прогноза и блок номеров с подстановкой среднего p и без неё — сначала при 20 посетителях, потом при 500.
+    </div>
+    <p class="note" style="margin-top:10px">Апостериор конверсии считается на сетке из 1000 узлов, выборка берётся из сетки. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "Б2", lesson: "course/tracks/bayes/lesson-b2.md" });
+
+  const PRIORS = {
+    hist: { label: "по истории Beta(3, 15)", a: 3, b: 15 },
+    flat: { label: "плоский Beta(1, 1)", a: 1, b: 1 },
+    opt: { label: "оптимист Beta(6, 6)", a: 6, b: 6 },
+  };
+  const state = {
+    n: 20, k: 3, prior: "hist", thr: 0.15, itype: "hpdi", prob: 0.89, S: 10000, seed: 1,
+    nNext: 250, cEmpty: 3000, cShort: 7000, plug: true,
+  };
+  const G = 1000;
+  const grid = new Float64Array(G);
+  for (let i = 0; i < G; i++) grid[i] = (i + 0.5) / G;
+
+  /* ---------- элементы управления ---------- */
+  const presets = UI.$("#presets");
+  const setData = (n, k, prior) => {
+    state.n = n; state.k = k; if (prior) { state.prior = prior; selPrior.set(prior); }
+    sn.set(n); sk.input.max = n; sk.set(k); draw();
+  };
+  UI.button(presets, { label: "Б1: 3 из 20", onClick: () => setData(20, 3, "hist") });
+  UI.button(presets, { label: "день 1: 0 из 7", onClick: () => setData(7, 0) });
+  UI.button(presets, { label: "реклама: 72 из 448", onClick: () => setData(448, 72, "hist") });
+  UI.button(presets, { label: "все: 148 из 633", onClick: () => setData(633, 148, "hist") });
+
+  const dataBox = UI.$("#data");
+  const sn = UI.slider(dataBox, {
+    label: "Посетителей", min: 0, max: 1000, step: 1, value: state.n,
+    onInput: (v) => { state.n = v; sk.input.max = v; if (state.k > v) state.k = v; sk.set(state.k); draw(); },
+  });
+  const sk = UI.slider(dataBox, { label: "Броней", min: 0, max: state.n, step: 1, value: state.k, onInput: (v) => { state.k = v; draw(); } });
+  const selPrior = UI.select(dataBox, {
+    label: "Априор", value: state.prior,
+    options: Object.keys(PRIORS).map((k) => ({ value: k, label: PRIORS[k].label })),
+    onChange: (v) => { state.prior = v; draw(); },
+  });
+
+  const postBox = UI.$("#post");
+  UI.slider(postBox, { label: "Порог окупаемости", min: 0.05, max: 0.4, step: 0.01, value: state.thr, format: (v) => UI.pct(v, 0), onInput: (v) => { state.thr = v; draw(); } });
+  UI.select(postBox, {
+    label: "Интервал", value: state.itype,
+    options: [{ value: "hpdi", label: "HPDI (самый узкий)" }, { value: "pi", label: "перцентильный (равные хвосты)" }],
+    onChange: (v) => { state.itype = v; draw(); },
+  });
+  UI.slider(postBox, { label: "Доля в интервале", min: 0.5, max: 0.99, step: 0.01, value: state.prob, format: (v) => UI.pct(v, 0), onInput: (v) => { state.prob = v; draw(); } });
+  UI.select(postBox, {
+    label: "Число выборок", value: String(state.S),
+    options: [{ value: "100", label: "100" }, { value: "1000", label: "1 000" }, { value: "10000", label: "10 000" }],
+    onChange: (v) => { state.S = Number(v); draw(); },
+  });
+  UI.button(postBox, { label: "Новая выборка", onClick: () => { state.seed += 1; draw(); } });
+
+  const fc = UI.$("#fc");
+  UI.slider(fc, { label: "Посетителей на следующей неделе", min: 50, max: 800, step: 10, value: state.nNext, onInput: (v) => { state.nNext = v; draw(); } });
+  UI.slider(fc, { label: "Пустой номер в блоке", min: 1000, max: 10000, step: 500, value: state.cEmpty, format: UI.rub, onInput: (v) => { state.cEmpty = v; draw(); } });
+  UI.slider(fc, { label: "Нехватка номера", min: 1000, max: 10000, step: 500, value: state.cShort, format: UI.rub, onInput: (v) => { state.cShort = v; draw(); } });
+  UI.check(fc, { label: "показать подстановку среднего p", checked: state.plug, onChange: (v) => { state.plug = v; draw(); } });
+
+  const stats1 = UI.stats(UI.$("#stats1"), [
+    { key: "p", label: "P(конверсия > порога): выборка (сетка)" },
+    { key: "ci", label: "Интервал" },
+    { key: "pt", label: "Среднее / медиана / мода" },
+  ]);
+  const stats2 = UI.stats(UI.$("#stats2"), [
+    { key: "med", label: "Прогноз броней: медиана" },
+    { key: "full", label: "89%: полный прогноз" },
+    { key: "plug", label: "89%: подстановка среднего" },
+    { key: "block", label: "Блок номеров: полный / подстановка" },
+  ]);
+
+  const chart1 = UI.chart(UI.$("#chart1"), {
+    height: 320, title: "Выборка из апостериора конверсии",
+    x: { domain: [0, 0.5], label: "конверсия p", format: (v) => UI.pct(v, 0) },
+    y: { domain: [0, 0.1], format: (v) => UI.pct(v, 0), label: "доля выборки" },
+  });
+  UI.legend(UI.$("#legend1"), [
+    { label: "выборка выше порога", color: "var(--series-1)", kind: "dot" },
+    { label: "выборка ниже порога", color: "var(--context)", kind: "dot" },
+    { label: "точный апостериор", color: "var(--truth)", kind: "dash" },
+    { label: "интервал", color: "var(--series-2)", kind: "line" },
+  ]);
+  const chart2 = UI.chart(UI.$("#chart2"), {
+    height: 300, title: "Прогноз броней на следующую неделю",
+    x: { domain: [0, 100], label: "брони за неделю" },
+    y: { domain: [0, 0.1], format: (v) => UI.pct(v, 0), label: "вероятность" },
+  });
+  UI.legend(UI.$("#legend2"), [
+    { label: "полный прогноз (из выборки)", color: "var(--series-1)", kind: "dot" },
+    { label: "подстановка среднего p", color: "var(--series-2)", kind: "line" },
+    { label: "блок номеров", color: "var(--series-1)", kind: "dash" },
+  ]);
+
+  /* ---------- вычисления ---------- */
+  function posterior() {
+    const pr = PRIORS[state.prior];
+    const a = pr.a + state.k, b = pr.b + state.n - state.k;
+    const lw = new Float64Array(G);
+    let mx = -Infinity;
+    for (let i = 0; i < G; i++) { lw[i] = (a - 1) * Math.log(grid[i]) + (b - 1) * Math.log(1 - grid[i]); if (lw[i] > mx) mx = lw[i]; }
+    let s = 0;
+    const w = new Float64Array(G);
+    for (let i = 0; i < G; i++) { w[i] = Math.exp(lw[i] - mx); s += w[i]; }
+    for (let i = 0; i < G; i++) w[i] /= s;
+    return { w, a, b };
+  }
+  function draws(w, S, rng) {
+    const cdf = new Float64Array(G);
+    let c = 0;
+    for (let i = 0; i < G; i++) { c += w[i]; cdf[i] = c; }
+    const out = new Float64Array(S);
+    for (let s = 0; s < S; s++) {
+      const u = rng.uniform() * c;
+      let lo = 0, hi = G - 1;
+      while (lo < hi) { const m = (lo + hi) >> 1; if (cdf[m] < u) lo = m + 1; else hi = m; }
+      out[s] = (lo + rng.uniform()) / G; // равномерно внутри клетки сетки
+    }
+    return out;
+  }
+  // Биномиальное число успехов обращением функции распределения (точно, без приближений)
+  function binom(rng, n, p) {
+    if (p <= 0) return 0;
+    if (p >= 1) return n;
+    if (p > 0.5) return n - binom(rng, n, 1 - p);
+    const q = 1 - p, r = p / q;
+    let pmf = Math.pow(q, n), cdf = pmf, k = 0;
+    const u = rng.uniform();
+    while (u > cdf && k < n) { pmf *= (r * (n - k)) / (k + 1); k++; cdf += pmf; }
+    return k;
+  }
+  function intervalOf(sorted, prob, type) {
+    const S = sorted.length;
+    if (type === "pi") {
+      const q = (p) => sorted[Math.min(S - 1, Math.max(0, Math.round(p * (S - 1))))];
+      return [q((1 - prob) / 2), q(1 - (1 - prob) / 2)];
+    }
+    const m = Math.max(1, Math.floor(prob * S));
+    let best = 0, bw = Infinity;
+    for (let i = 0; i + m < S; i++) { const wd = sorted[i + m] - sorted[i]; if (wd < bw) { bw = wd; best = i; } }
+    return [sorted[best], sorted[Math.min(S - 1, best + m)]];
+  }
+  const quantOfCounts = (cdf, q) => { for (let y = 0; y < cdf.length; y++) if (cdf[y] >= q - 1e-12) return y; return cdf.length - 1; };
+
+  function draw() {
+    const rng = UI.rng(1000 + state.seed);
+    const { w, a, b } = posterior();
+    const S = state.S;
+    const smp = draws(w, S, rng);
+    const sorted = Float64Array.from(smp).sort();
+
+    // --- вопросы подсчётом ---
+    let above = 0; for (let s = 0; s < S; s++) if (smp[s] > state.thr) above++;
+    let exact = 0; for (let i = 0; i < G; i++) if (grid[i] > state.thr) exact += w[i];
+    const ci = intervalOf(sorted, state.prob, state.itype);
+    const mean = UI.sum(Array.from(smp)) / S;
+    const median = sorted[Math.floor(S / 2)];
+    let iMode = 0; for (let i = 1; i < G; i++) if (w[i] > w[iMode]) iMode = i;
+    const mode = (a <= 1 && b > 1) ? 0 : (b <= 1 && a > 1) ? 1 : grid[iMode];
+    stats1.set("p", UI.num(above / S, 3) + " (" + UI.num(exact, 3) + ")");
+    stats1.set("ci", (state.itype === "hpdi" ? "HPDI " : "перц. ") + UI.pct(state.prob, 0) + ": " + UI.pct(ci[0], 1) + " — " + UI.pct(ci[1], 1));
+    stats1.set("pt", UI.pct(mean, 1) + " / " + UI.pct(median, 1) + " / " + UI.pct(mode, 1));
+
+    // --- рисунок 1: гистограмма выборки ---
+    const xmax = Math.min(1, Math.max(0.3, sorted[Math.floor(0.999 * (S - 1))] + 0.05, state.thr + 0.05));
+    const nb = 60, bw = xmax / nb;
+    const counts = new Array(nb).fill(0);
+    for (let s = 0; s < S; s++) { const j = Math.floor(smp[s] / bw); if (j >= 0 && j < nb) counts[j]++; }
+    const shares = counts.map((c) => c / S);
+    // точная плотность в тех же единицах: доля выборки на корзину
+    const dens = [];
+    for (let i = 0; i < G; i++) if (grid[i] <= xmax) dens.push([grid[i], w[i] * bw * G]);
+    const ymax = Math.max(Math.max.apply(null, shares), Math.max.apply(null, dens.map((d) => d[1]))) * 1.12;
+    chart1.setX([0, xmax]);
+    chart1.setY([-0.12 * ymax, ymax]);
+    chart1.y.ticks = UI.ticks(0, ymax, 4);
+    chart1.clear();
+    const barsA = [], barsB = [];
+    shares.forEach((v, j) => { const xc = (j + 0.5) * bw; (xc > state.thr ? barsA : barsB).push([xc, v]); });
+    chart1.bars(barsB, { width: bw, color: "--context", gap: 1 });
+    chart1.bars(barsA, { width: bw, color: "--series-1", gap: 1, opacity: 0.85 });
+    chart1.line(dens, { color: "var(--truth)", dash: "5 4", width: 1.5 });
+    const yI = -0.06 * ymax;
+    chart1.line([[ci[0], yI], [ci[1], yI]], { color: "--series-2", width: 7, top: true });
+    chart1.text(ci[1], yI, " " + (state.itype === "hpdi" ? "HPDI " : "перцентильный ") + UI.pct(state.prob, 0), { dy: 4, dx: 6 });
+    chart1.vline(state.thr, { color: "var(--text-secondary)", label: "порог " + UI.pct(state.thr, 0) });
+    chart1.hover((x) => {
+      if (x < 0 || x > xmax) return null;
+      const j = Math.min(nb - 1, Math.max(0, Math.floor(x / bw)));
+      return { x: (j + 0.5) * bw, html: "<b>p от " + UI.pct(j * bw, 1) + " до " + UI.pct((j + 1) * bw, 1) + "</b><br>доля выборки: " + UI.pct(shares[j], 1) + "<br>выборок: " + UI.num(counts[j]) };
+    });
+
+    // --- прогноз ---
+    const N = state.nNext;
+    const pc = new Float64Array(N + 1);
+    for (let s = 0; s < S; s++) pc[binom(rng, N, smp[s])] += 1 / S;
+    const cdfFull = UI.cumsum(Array.from(pc));
+    const pm = a / (a + b);
+    const plug = new Float64Array(N + 1);
+    for (let y = 0; y <= N; y++) plug[y] = Math.exp(UI.binomLogPmf(y, N, pm));
+    const cdfPlug = UI.cumsum(Array.from(plug));
+    const q = state.cShort / (state.cShort + state.cEmpty);
+    const bFull = quantOfCounts(cdfFull, q), bPlug = quantOfCounts(cdfPlug, q);
+    const fLo = quantOfCounts(cdfFull, 0.055), fHi = quantOfCounts(cdfFull, 0.945);
+    const pLo = quantOfCounts(cdfPlug, 0.055), pHi = quantOfCounts(cdfPlug, 0.945);
+    stats2.set("med", UI.num(quantOfCounts(cdfFull, 0.5)));
+    stats2.set("full", UI.num(fLo) + " — " + UI.num(fHi));
+    stats2.set("plug", UI.num(pLo) + " — " + UI.num(pHi));
+    stats2.set("block", UI.num(bFull) + " / " + UI.num(bPlug) + " (квантиль " + UI.pct(q, 0) + ")");
+
+    const x0 = Math.max(0, quantOfCounts(cdfFull, 0.0005) - 3), x1 = Math.min(N, quantOfCounts(cdfFull, 0.9995) + 3);
+    let ym = 0; for (let y = x0; y <= x1; y++) ym = Math.max(ym, pc[y], state.plug ? plug[y] : 0);
+    chart2.setX([x0 - 0.5, x1 + 0.5]);
+    chart2.setY([0, ym * 1.15]);
+    chart2.x.ticks = null;
+    chart2.clear();
+    const fullPts = [], plugPts = [];
+    for (let y = x0; y <= x1; y++) { fullPts.push([y, pc[y]]); plugPts.push([y, plug[y]]); }
+    const barW = Math.max(0.5, Math.min(0.9, 0.9));
+    chart2.bars(fullPts, { width: barW, color: "--series-1", gap: x1 - x0 > 120 ? 0 : 1, opacity: 0.8 });
+    if (state.plug) {
+      // ступенька для подстановки
+      const st = [];
+      plugPts.forEach((p) => { st.push([p[0] - 0.5, p[1]]); st.push([p[0] + 0.5, p[1]]); });
+      chart2.line(st, { color: "--series-2", width: 2 });
+      chart2.vline(bPlug, { color: "var(--series-2)", dash: "3 3", label: "подстановка: " + bPlug, anchor: "end" });
+    }
+    chart2.vline(bFull, { color: "var(--series-1)", label: "блок " + bFull });
+    chart2.hover((x) => {
+      const y = Math.round(x);
+      if (y < x0 || y > x1) return null;
+      return { x: y, html: "<b>" + y + " броней</b><br>полный прогноз: " + UI.pct(pc[y], 1) + (state.plug ? "<br>подстановка: " + UI.pct(plug[y], 1) : "") };
+    });
+  }
+  draw();
+})();
+</script>
+</body>
+</html>

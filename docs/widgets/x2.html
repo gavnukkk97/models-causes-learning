@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Х2. ML внутри причинного вывода — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>Х2. Double ML и кросс-фиттинг</h1>
+  <p class="lead">Мини-мир «Чемодана»: CRM показывает скидку в зависимости от активности клиента, а активность сама влияет на траты. Истинный эффект скидки — 1 тыс. ₽. Модели поправок — деревья решений. Меняйте силу конфаундинга и гибкость дерева и смотрите на три оценки в 30 симуляциях: наивную, ML без кросс-фиттинга и double ML.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div class="controls" id="buttons"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="est"></div>
+    <div id="legend1"></div>
+  </div>
+
+  <div class="card">
+    <div id="data"></div>
+    <div id="legend2"></div>
+    <p class="note">Одна из симуляций: точки — клиенты, линия — модель трат по активности, обученная на тех же клиентах. Чем меньше лист, тем сильнее она повторяет шум — и тем меньше «случайной» вариации остаётся для оценки эффекта.</p>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Поставьте силу конфаундинга 0: все три оценки рядом с истиной. Увеличивайте её — насколько уезжает наивная оценка и что делает double ML?<br>
+      2. Уменьшайте размер листа с 20 до 2 — самое гибкое дерево. Оценка без кросс-фиттинга уходит вниз, double ML отклоняется гораздо меньше.<br>
+      3. Поставьте размер листа 100 — слишком грубое дерево — при сильном конфаундинге. Теперь смещены обе ML-оценки: кросс-фиттинг не лечит недообученную модель поправок.
+    </div>
+    <p class="note" style="margin-top:10px">В каждой симуляции 600 клиентов, кросс-фиттинг — по 2 группам. Активность равномерна от −2 до 2; вероятность скидки и траты зависят от неё нелинейно. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "Х2", lesson: "course/tracks/bridges/lesson-x2.md" });
+
+  const N = 600, R = 30, THETA = 1;
+  const LEAVES = [2, 3, 5, 10, 20, 50, 100];
+  const state = { conf: 1, leafIdx: 4, seed: 4 };
+  const NAMES = ["наивная разница", "без кросс-фиттинга", "double ML"];
+  const COLORS = ["--context", "--series-2", "--series-1"];
+
+  // ---------- дерево решений по одному признаку ----------
+  // xs отсортированы; возвращает {cuts, vals}: лист i — между cuts[i−1] и cuts[i]
+  function fitTree(xs, ys, L) {
+    const cuts = [], vals = [];
+    const n = xs.length, cs = new Float64Array(n + 1);
+    for (let i = 0; i < n; i++) cs[i + 1] = cs[i] + ys[i];
+    function rec(a, b) {
+      const m = b - a, tot = cs[b] - cs[a];
+      if (m >= 2 * L) {
+        let best = -Infinity, bk = -1;
+        for (let k = a + L; k <= b - L; k++) {
+          const sl = cs[k] - cs[a], nl = k - a, sr = tot - sl, nr = b - k;
+          const g = sl * sl / nl + sr * sr / nr;
+          if (g > best) { best = g; bk = k; }
+        }
+        if (bk > 0 && best > tot * tot / m + 1e-12) {
+          rec(a, bk);
+          cuts.push((xs[bk - 1] + xs[bk]) / 2);
+          rec(bk, b);
+          return;
+        }
+      }
+      vals.push(tot / m);
+    }
+    rec(0, n);
+    return { cuts, vals };
+  }
+  function predict(t, x) {
+    let lo = 0, hi = t.cuts.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (t.cuts[mid] < x) lo = mid + 1; else hi = mid; }
+    return t.vals[lo];
+  }
+
+  // ---------- симуляции: случайность фиксирована seed'ом, мир пересчитывается мгновенно ----------
+  let base = [];
+  function makeBase() {
+    const rng = UI.rng(state.seed);
+    base = [];
+    for (let r = 0; r < R; r++) {
+      const x = Array.from({ length: N }, () => -2 + 4 * rng.uniform()).sort((a, b) => a - b);
+      const ud = x.map(() => rng.uniform());
+      const eps = x.map(() => rng.normal());
+      const fold = x.map(() => (rng.uniform() < 0.5 ? 0 : 1));
+      base.push({ x, ud, eps, fold });
+    }
+  }
+  const conf = (x) => state.conf * 1.5 * Math.sin(1.5 * x);
+  function world(b) {
+    const d = b.x.map((x, i) => (b.ud[i] < UI.logistic(conf(x)) ? 1 : 0));
+    const y = b.x.map((x, i) => THETA * d[i] + conf(x) + 0.5 * x * x + b.eps[i]);
+    return { d, y };
+  }
+  function slope(dr, yr) { let a = 0, c = 0; for (let i = 0; i < dr.length; i++) { a += dr[i] * yr[i]; c += dr[i] * dr[i]; } return a / c; }
+
+  let sims = [], example = null;
+  function run() {
+    const L = LEAVES[state.leafIdx];
+    sims = base.map((b, r) => {
+      const { d, y } = world(b);
+      let s1 = 0, n1 = 0, s0 = 0, n0 = 0;
+      d.forEach((v, i) => { if (v) { s1 += y[i]; n1++; } else { s0 += y[i]; n0++; } });
+      const naive = s1 / n1 - s0 / n0;
+      // без кросс-фиттинга
+      const ty = fitTree(b.x, y, L), td = fitTree(b.x, d, L);
+      const yi = y.map((v, i) => v - predict(ty, b.x[i])), di = d.map((v, i) => v - predict(td, b.x[i]));
+      const est_in = slope(di, yi);
+      // кросс-фиттинг по 2 группам
+      const yc = new Array(N), dc = new Array(N);
+      for (let k = 0; k < 2; k++) {
+        const tr = [], te = [];
+        b.fold.forEach((f, i) => (f === k ? te : tr).push(i));
+        const xs = tr.map((i) => b.x[i]);
+        const fy = fitTree(xs, tr.map((i) => y[i]), L), fd = fitTree(xs, tr.map((i) => d[i]), L);
+        te.forEach((i) => { yc[i] = y[i] - predict(fy, b.x[i]); dc[i] = d[i] - predict(fd, b.x[i]); });
+      }
+      const est_cf = slope(dc, yc);
+      if (r === 0) example = { x: b.x, y, d, ty };
+      return [naive, est_in, est_cf];
+    });
+  }
+
+  // ---------- элементы управления ----------
+  const ctl = UI.$("#controls");
+  UI.slider(ctl, { label: "Сила конфаундинга", min: 0, max: 2, step: 0.1, value: state.conf, format: (v) => UI.num(v, 1), onInput: (v) => { state.conf = v; update(); } });
+  UI.slider(ctl, { label: "Размер листа дерева (меньше — гибче)", min: 0, max: LEAVES.length - 1, step: 1, value: state.leafIdx, format: (v) => String(LEAVES[v]), onInput: (v) => { state.leafIdx = v; update(); } });
+  UI.button(UI.$("#buttons"), { label: "Новые 30 симуляций", onClick: () => { state.seed += 1; makeBase(); update(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "truth", label: "Истинный эффект" },
+    { key: "naive", label: "Наивная разница (среднее)" },
+    { key: "in", label: "Без кросс-фиттинга (среднее)" },
+    { key: "cf", label: "Double ML (среднее)" },
+  ]);
+
+  const est = UI.chart(UI.$("#est"), {
+    height: 260, title: "Оценки эффекта в 30 симуляциях", margin: { l: 150 },
+    x: { domain: [0, 3], label: "оценка эффекта скидки, тыс. ₽" },
+    y: { domain: [-0.6, 2.6], ticks: [0, 1, 2], format: (v) => NAMES[2 - Math.round(v)] || "" },
+  });
+  UI.legend(UI.$("#legend1"), [
+    { label: "одна симуляция", color: "var(--context)", kind: "dot" },
+    { label: "среднее по симуляциям", color: "var(--text-primary)", kind: "line" },
+    { label: "истинный эффект", color: "var(--truth)", kind: "dash" },
+  ]);
+  const data = UI.chart(UI.$("#data"), {
+    height: 300, title: "Одна симуляция: траты и модель поправок",
+    x: { domain: [-2, 2], label: "активность клиента" },
+    y: { domain: [-4, 8], label: "траты, тыс. ₽" },
+  });
+  UI.legend(UI.$("#legend2"), [
+    { label: "клиент со скидкой", color: "var(--series-1)", kind: "dot" },
+    { label: "без скидки", color: "var(--context)", kind: "dot" },
+    { label: "дерево трат, обученное на тех же клиентах", color: "var(--series-2)", kind: "line" },
+    { label: "истинное среднее трат", color: "var(--truth)", kind: "dash" },
+  ]);
+
+  function q(arr, p) { return UI.quantile(arr, p); }
+
+  function draw() {
+    const cols = [0, 1, 2].map((j) => sims.map((s) => s[j]));
+    const means = cols.map(UI.mean);
+    stats.set("truth", UI.num(THETA, 2));
+    stats.set("naive", UI.num(means[0], 2));
+    stats.set("in", UI.num(means[1], 2));
+    stats.set("cf", UI.num(means[2], 2));
+
+    const all = cols.flat();
+    const lo = Math.min(0, Math.floor(Math.min.apply(null, all) * 4) / 4), hi = Math.max(2, Math.ceil(Math.max.apply(null, all) * 4) / 4);
+    est.setX([lo, hi]);
+    est.clear();
+    const jit = UI.rng(99);
+    cols.forEach((c, j) => {
+      const row = 2 - j;
+      est.points(c.map((v) => [v, row + (jit.uniform() - 0.5) * 0.5, COLORS[j]]), { r: 3.5, opacity: 0.6, ring: 0 });
+      est.line([[means[j], row - 0.38], [means[j], row + 0.38]], { color: "var(--text-primary)", width: 2.5 });
+    });
+    est.vline(THETA, { color: "var(--truth)", label: "истина " + UI.num(THETA, 0) });
+    est.hover((x) => {
+      const html = NAMES.map((nm, j) => "<b>" + nm + "</b>: " + UI.num(means[j], 2) + " (10–90%: " + UI.num(q(cols[j], 0.1), 2) + " … " + UI.num(q(cols[j], 0.9), 2) + ")").join("<br>");
+      return { html };
+    });
+
+    // одна симуляция
+    const ex = example;
+    const step = 2;   // каждый второй клиент — чтобы точки не сливались
+    const ptsD = [], ptsN = [];
+    ex.x.forEach((x, i) => { if (i % step === 0) (ex.d[i] ? ptsD : ptsN).push([x, ex.y[i]]); });
+    data.setY([Math.floor(Math.min.apply(null, ex.y)), Math.ceil(Math.max.apply(null, ex.y))]);
+    data.clear();
+    data.points(ptsN, { r: 2.3, color: "--context", opacity: 0.7, ring: 0 });
+    data.points(ptsD, { r: 2.3, color: "--series-1", opacity: 0.7, ring: 0 });
+    const grid = UI.linspace(-2, 2, 801);
+    data.line(grid.map((x) => [x, predict(ex.ty, x)]), { color: "--series-2", width: 1.8 });
+    data.line(grid.map((x) => [x, THETA * UI.logistic(conf(x)) + conf(x) + 0.5 * x * x]), { color: "var(--truth)", dash: "6 4", width: 2, top: true });
+    data.hover((x) => {
+      if (x < -2 || x > 2) return null;
+      return { x, html: "<b>активность " + UI.num(x, 2) + "</b><br>дерево: " + UI.num(predict(ex.ty, x), 2) + "<br>истинное среднее: " + UI.num(THETA * UI.logistic(conf(x)) + conf(x) + 0.5 * x * x, 2) };
+    });
+  }
+  function update() { run(); draw(); }
+
+  makeBase(); update();
+})();
+</script>
+</body>
+</html>
