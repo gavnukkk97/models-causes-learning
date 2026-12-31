@@ -223,6 +223,7 @@ flowchart TD
 - Colliot O., Thibeau-Sutre E., Burgos N. [Reproducibility in Machine Learning for Medical Imaging](https://doi.org/10.1007/978-1-0716-3195-9_21) — глава 21 той же книги: что нужно записать, чтобы результат смогли повторить.
 - [Документация scikit-learn о типичных ошибках проверки](https://scikit-learn.org/stable/common_pitfalls.html) и [о вложенной кросс-валидации](https://scikit-learn.org/stable/auto_examples/model_selection/plot_nested_cross_validation_iris.html).
 - [Н8](../nn/lesson-n8.md) — три выборки и утечки на примере нейросети; [К3](lesson-k3.md) — как из качества получаются деньги; [Б1](../bayes/lesson-b1.md) — обновление по Байесу.
+- [В1](../choice/lesson-v1.md) — та же проверка для выбора ступени: медиана, таблица, регрессия, бустинг.
 
 ---
 

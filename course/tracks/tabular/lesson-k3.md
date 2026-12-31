@@ -241,6 +241,7 @@ $$p > \frac{150}{0{,}2 \cdot m} = \frac{150}{0{,}2 \cdot 3154} = 0{,}238.$$
 - [Документация scikit-learn о калибровке](https://scikit-learn.org/stable/modules/calibration.html) и [о выборе порога](https://scikit-learn.org/stable/modules/classification_threshold.html).
 - Guo C. и др. [On Calibration of Modern Neural Networks](https://arxiv.org/abs/1706.04599) (2017) — ECE и «температура», калибровка Платта с одним параметром. Kumar A. и др. [Verified Uncertainty Calibration](https://arxiv.org/abs/1909.10155) (2019) — почему ECE обманывает на малых данных. На русском — семинар BayesGroup [Model calibration](https://www.youtube.com/watch?v=gWmdnVD06r4).
 - [К6](lesson-k6.md) — почему модель поставила клиента в список; [К7](lesson-k7.md) — интервал для качества и сравнение моделей; [П6](../causal/lesson-c6.md) — эффект по группам; [Х2](../bridges/lesson-x2.md) — аплифт-модели; [Б2](../bayes/lesson-b2.md) — решения по апостериорному распределению.
+- [В3](../choice/lesson-v3.md) — окупится ли модель: выигрыш к нынешнему правилу, объём и цена поддержки.
 
 ---
 

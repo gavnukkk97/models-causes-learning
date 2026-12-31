@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>В2. Кому отдать сообщения — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>В2. Кому отдать сообщения</h1>
+  <p class="lead">Пять способов разложить обращения по темам. У каждого своя точность и своя цена. Меняйте поток, инструкцию и цену ошибки и смотрите, кто дешевле с учётом ошибок.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div id="chart"></div>
+    <div id="legend"></div>
+    <div id="stats"></div>
+    <div id="table" style="overflow-x:auto;margin-top:12px"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Двигайте поток от 100 до 100 000 сообщений в день. Где LLM перестаёт быть самой дешёвой?<br>
+      2. Верните 10 000 в день и увеличьте инструкцию с 900 до 6 500 токенов. Кто пострадал сильнее всех?<br>
+      3. Поднимите цену ошибки до 100 ₽. Что стало важнее: цена токенов или точность?
+    </div>
+    <p class="note" style="margin-top:10px">Точности — из практики урока, цены условные. Токен — кусочек слова. Считаем первый год: LLM — 40 000 ₽ на подключение и 10 000 ₽ в месяц на проверку, своя модель — 190 000 ₽ и 21 000 ₽ в месяц, слова-подсказки — 30 000 ₽ и 5 000 ₽. Ответ — 10 токенов. Точность LLM здесь одна и та же для малой и большой: на своих данных её надо измерить.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "В2", lesson: "course/tracks/choice/lesson-v2.md" });
+  const PRICE = { small: [50, 200], mid: [160, 800], big: [640, 3200] }, L = Math.log10;   // ₽ за миллион токенов: вход, выход
+  // точность, старт, поддержка в месяц, доля сообщений в LLM
+  const WAYS = [
+    { name: "слова-подсказки", acc: 0.650, start: 30000, care: 5000, llm: 0, color: "var(--context)" },
+    { name: "LLM, только названия тем", acc: 0.837, start: 40000, care: 10000, llm: 1, color: "--series-3" },
+    { name: "LLM, уточнённая инструкция", acc: 0.936, start: 42400, care: 10000, llm: 1, color: "--series-2" },
+    { name: "своя модель", acc: 0.946, start: 190000, care: 21000, llm: 0, color: "--series-1" },
+    { name: "своя модель, 10% в LLM", acc: 0.975, start: 232400, care: 31000, llm: 0.1, color: "var(--truth)" },
+  ];
+  const st = { day: 10000, tok: 900, miss: 15, model: "mid" }, c = UI.$("#controls");
+  const flow = (v) => { const n = Math.pow(10, v), p = Math.pow(10, Math.floor(L(n)) - 1); return Math.round(n / p) * p; };
+  UI.slider(c, { label: "Сообщений в день", min: 2, max: 5, step: 0.02, value: 4, format: (v) => UI.num(flow(v), 0), onInput: (v) => { st.day = flow(v); draw(); } });
+  UI.slider(c, { label: "Инструкция и текст, токенов", min: 300, max: 8000, step: 100, value: 900, format: (v) => UI.num(v, 0), onInput: (v) => { st.tok = v; draw(); } });
+  UI.slider(c, { label: "Цена ошибки, ₽", min: 1, max: 200, step: 1, value: 15, format: (v) => UI.num(v, 0), onInput: (v) => { st.miss = v; draw(); } });
+  UI.select(c, { label: "Какая LLM", value: "mid", options: [{ value: "small", label: "малая" }, { value: "mid", label: "средняя" }, { value: "big", label: "большая" }], onChange: (v) => { st.model = v; draw(); } });
+
+  const chart = UI.chart(UI.$("#chart"), { height: 340, title: "Полная цена одного сообщения: способ и ошибки", x: { domain: [2, 5], label: "сообщений в день (шкала логарифмическая)", ticks: [2, 3, 4, 5], format: (v) => UI.num(Math.pow(10, v), 0) }, y: { domain: [0, 10], label: "₽ за сообщение" } });
+  UI.legend(UI.$("#legend"), WAYS.map((w) => ({ label: w.name, color: w.color.startsWith("--") ? "var(" + w.color + ")" : w.color })));
+  const s = UI.stats(UI.$("#stats"), [{ key: "best", label: "Дешевле всего" }, { key: "sum", label: "За первый год" }, { key: "one", label: "LLM за сообщение" }, { key: "pp", label: "Один пункт ошибок, год" }]);
+
+  const token = () => { const p = PRICE[st.model]; return (st.tok * p[0] + 10 * p[1]) / 1e6; };
+  const own = (w, day) => w.start + 12 * w.care + 365 * day * w.llm * token();
+  const lost = (w, day) => 365 * day * (1 - w.acc) * st.miss;
+  const total = (w, day) => own(w, day) + lost(w, day);
+  const big = (x) => (x >= 1e6 ? UI.num(x / 1e6, x >= 1e7 ? 1 : 2) + " млн ₽" : UI.num(Math.round(x / 1000), 0) + " тыс. ₽");
+
+  function draw() {
+    const xs = UI.linspace(2, 5, 121), curves = WAYS.map((w) => xs.map((x) => { const d = Math.pow(10, x); return [x, total(w, d) / (365 * d)]; }));
+    const mid = curves.map((v) => v[40][1]).sort((a, b) => a - b), top = Math.max(mid[3], total(WAYS[0], 1e5) / 3.65e7) * 1.15;
+    chart.setY([0, top]); chart.clear();
+    curves.forEach((v, j) => chart.line(v.filter((p) => p[1] <= top), { color: WAYS[j].color, width: 2.4, dash: j === 4 ? "7 4" : "" }));
+    chart.vline(L(st.day), { color: "var(--axis)" });
+    chart.hover((x) => { const v = Math.max(2, Math.min(5, x)), d = flow(v); return { x: v, html: "<b>" + UI.num(d, 0) + " в день</b><br>" + WAYS.map((w) => w.name + ": " + UI.num(total(w, d) / (365 * d), 2) + " ₽").join("<br>") }; });
+    const sums = WAYS.map((w) => total(w, st.day)), best = sums.indexOf(Math.min.apply(null, sums));
+    s.set("best", WAYS[best].name); s.set("sum", big(sums[best])); s.set("one", UI.num(token(), 3) + " ₽"); s.set("pp", big(365 * st.day * 0.01 * st.miss));
+    const box = UI.$("#table"); box.innerHTML = "";
+    const row = (tag, cells, bold) => UI.el("tr", bold ? { style: "font-weight:600" } : {}, cells.map((t) => UI.el(tag, { text: t })));
+    box.appendChild(UI.el("table", { class: "data" }, [row("th", ["способ, " + UI.num(st.day, 0) + " в день", "верно", "сам способ", "ошибки", "всего за год"])].concat(WAYS.map((w, j) => row("td", [w.name, UI.pct(w.acc), big(own(w, st.day)), big(lost(w, st.day)), big(sums[j])], j === best)))));
+  }
+  draw();
+})();
+</script>
+</body>
+</html>

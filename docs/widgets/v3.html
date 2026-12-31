@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>В3. Окупится ли модель — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>В3. Окупится ли модель</h1>
+  <p class="lead">Модель зарабатывает только там, где решает иначе, чем нынешнее правило. Подставьте числа своего проекта. Рядом — простая таблица: её дешевле сделать, но она приносит меньше.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div id="chart"></div>
+    <div id="legend"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Оставьте всё как есть и двигайте число решений от 300 до 30 000. Когда бустинг обгоняет таблицу?<br>
+      2. Верните 3 000 решений и уменьшайте долю, где модель решает иначе. При какой доле проект не окупается за год?<br>
+      3. Верните 13% и поднимите поддержку до 250 000 ₽ в месяц. Почему линия идёт вниз, хотя модель по-прежнему полезна?
+    </div>
+    <p class="note" style="margin-top:10px">Начальные числа — лист ожидания из урока, округлённые. Таблица меняет 8% решений, каждое приносит 350 ₽; стоит 60 000 ₽ на старте и 5 000 ₽ в месяц. Считаем, что модель работает с первого месяца и не портится. В жизни добавьте месяцы разработки и переобучение. Цены условные.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "В3", lesson: "course/tracks/choice/lesson-v3.md" });
+  const L = Math.log10, M = 24, st = { n: 3000, share: 0.13, win: 580, dev: 500000, care: 50000 }, TAB = { share: 0.08, win: 350, dev: 60000, care: 5000 };
+  const c = UI.$("#controls"), many = (v) => { const n = Math.pow(10, v), p = Math.pow(10, Math.floor(L(n) + 1e-9) - 1); return Math.round(n / p) * p; };
+  UI.slider(c, { label: "Решений в месяц", min: 2, max: 5, step: 0.01, value: L(3000), format: (v) => UI.num(many(v), 0), onInput: (v) => { st.n = many(v); draw(); } });
+  UI.slider(c, { label: "Модель решает иначе", min: 1, max: 40, step: 1, value: 13, format: (v) => v + "%", onInput: (v) => { st.share = v / 100; draw(); } });
+  UI.slider(c, { label: "Выигрыш на таком решении, ₽", min: 10, max: 2000, step: 10, value: 580, format: (v) => UI.num(v, 0), onInput: (v) => { st.win = v; draw(); } });
+  UI.slider(c, { label: "Разработка, тыс. ₽", min: 50, max: 3000, step: 50, value: 500, format: (v) => UI.num(v, 0), onInput: (v) => { st.dev = v * 1000; draw(); } });
+  UI.slider(c, { label: "Поддержка, тыс. ₽ в месяц", min: 0, max: 400, step: 10, value: 50, format: (v) => UI.num(v, 0), onInput: (v) => { st.care = v * 1000; draw(); } });
+
+  const chart = UI.chart(UI.$("#chart"), { height: 340, title: "Накопленный результат по месяцам к нынешнему правилу", margin: { l: 76 }, x: { domain: [0, M], label: "месяцев работы", ticks: [0, 6, 12, 18, 24] }, y: { domain: [-1, 1], label: "₽", format: (v) => short(v) } });
+  UI.legend(UI.$("#legend"), [{ label: "модель (бустинг)", color: "var(--series-1)" }, { label: "таблица", color: "var(--series-3)" }, { label: "оставить правило", color: "var(--truth)", kind: "dash" }]);
+  const s = UI.stats(UI.$("#stats"), [{ key: "month", label: "Модель в месяц после поддержки" }, { key: "back", label: "Модель окупится" }, { key: "year", label: "Первый год: модель" }, { key: "tab", label: "Первый год: таблица" }, { key: "need", label: "Нужно решений в месяц, чтобы окупиться за год" }, { key: "pick", label: "Лучше за первый год" }]);
+  function short(v) { const a = Math.abs(v); return a >= 1e6 ? UI.num(v / 1e6, a >= 1e7 || a % 1e6 === 0 ? 0 : 1) + " млн" : a >= 1000 ? UI.num(v / 1000, 0) + " тыс." : UI.num(v, 0); }
+  const net = (p) => st.n * p.share * p.win - p.care, sum = (p, m) => net(p) * m - p.dev, money = (v) => (v > 0 ? "+" : "") + UI.num(Math.round(v / 1000), 0) + " тыс. ₽";
+
+  function draw() {
+    const pts = [st, TAB].map((p) => Array.from({ length: M + 1 }, (_, m) => [m, sum(p, m)])), all = [0].concat(pts[0].map((v) => v[1]), pts[1].map((v) => v[1]));
+    const lo = Math.min.apply(null, all), hi = Math.max.apply(null, all), pad = (hi - lo) * 0.08;
+    chart.setY([lo - pad, hi + pad]); chart.clear();
+    chart.hline(0, { color: "var(--truth)" }); chart.vline(12, { color: "var(--axis)", label: "год" });
+    chart.line(pts[1], { color: "--series-3", width: 2.4 }); chart.line(pts[0], { color: "--series-1", width: 2.6 });
+    chart.hover((x) => { const m = Math.max(0, Math.min(M, Math.round(x))); return { x: m, html: "<b>" + m + " мес.</b><br>модель: " + money(sum(st, m)) + "<br>таблица: " + money(sum(TAB, m)) }; });
+    const month = net(st), back = month > 0 ? Math.ceil(st.dev / month - 1e-9) : Infinity, a = sum(st, 12), b = sum(TAB, 12);
+    s.set("month", money(month)); s.set("back", back === Infinity ? "никогда" : back > 60 ? "позже, чем через 5 лет" : "через " + back + " мес.");
+    s.set("year", money(a)); s.set("tab", money(b)); s.set("need", UI.num(Math.ceil((st.dev + 12 * st.care) / (12 * st.share * st.win)), 0));
+    s.set("pick", Math.max(a, b) <= 0 ? "оставить правило" : a > b ? "модель" : "таблица");
+  }
+  draw();
+})();
+</script>
+</body>
+</html>

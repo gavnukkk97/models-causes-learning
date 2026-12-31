@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>В1. До какой ступени хватает данных — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>В1. До какой ступени хватает данных</h1>
+  <p class="lead">Сколько дней ждать визу? Отвечают одна медиана, две таблицы и регрессия. Выберите размер архива и посмотрите, кто меньше ошибается на новых заявках.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div id="chart"></div>
+    <div id="legend"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Начните с 20 наблюдений и ведите ползунок до 3 000. Какие ступени по очереди становятся лучшими, а какая — никогда?<br>
+      2. Оставьте 200 наблюдений и поднимайте случайность. Что происходит с разницей между медианой и регрессией?<br>
+      3. Уберите различия между группами до нуля. Кто теперь лучший и чем вредна таблица по группам?
+    </div>
+    <p class="note" style="margin-top:10px">Восемь стран, лето или нет, документы готовы или нет — всего 32 группы. Ошибка — средняя по 36 разным архивам. Регрессия складывает влияния страны, лета и документов и не знает, что лето действует на страны по-разному; таблица из 32 групп знает. Механизм проще, чем в уроке: нет заявок, застрявших надолго, поэтому числа другие. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "В1", lesson: "course/tracks/choice/lesson-v1.md" });
+
+  // ---------- механизм: логарифм срока = общее + страна + лето + документы + случайность ----------
+  const SIZES = [20, 35, 60, 100, 200, 400, 800, 1500, 3000], RUNS = 36, MAX = 3000, G = 32;
+  const SHARE = [0.22, 0.16, 0.14, 0.12, 0.12, 0.10, 0.08, 0.06], LAND = [-0.2, 0.05, 0.3, -0.1, -0.45, 0.1, 0.2, 0.05], SUMMER = [0.3, 0.45, 0, 0.7, 0.6, 0, 0, 0.3], DOCS = 0.35;   // лето действует на страны по-разному
+  const W = new Float64Array(G), EFF = new Float64Array(G);
+  for (let g = 0; g < G; g++) { const c = g >> 2, s = (g >> 1) & 1, d = g & 1; W[g] = SHARE[c] * (s ? 0.33 : 0.67) * (d ? 0.3 : 0.7); EFF[g] = LAND[c] + SUMMER[c] * s + DOCS * d; }
+  const cum = UI.cumsum(Array.from(W)), r = UI.rng(2026), CELL = [], EPS = [];
+  for (let k = 0; k < RUNS; k++) {
+    const a = new Uint8Array(MAX), e = new Float64Array(MAX);
+    for (let i = 0; i < MAX; i++) { const u = r.uniform(); let g = 0; while (g < G - 1 && u > cum[g]) g++; a[i] = g; e[i] = r.normal(0, 1); }
+    CELL.push(a); EPS.push(e);
+  }
+
+  // точная средняя ошибка ответа p, если срок логнормальный: |срок − p|
+  function miss(logp, mu, sd) { const z = (logp - mu) / sd, p = Math.exp(logp), m = Math.exp(mu + sd * sd / 2); return p * (2 * UI.normalCdf(z) - 1) + m * (1 - 2 * UI.normalCdf(z - sd)); }
+  const med = (v) => { v.sort((a, b) => a - b); const h = v.length >> 1; return v.length % 2 ? v[h] : (v[h - 1] + v[h]) / 2; };
+  function solve(A, b) { const n = b.length; for (let i = 0; i < n; i++) { for (let j = i + 1; j < n; j++) { const f = A[j][i] / A[i][i]; for (let k = i; k < n; k++) A[j][k] -= f * A[i][k]; b[j] -= f * b[i]; } } for (let i = n - 1; i >= 0; i--) { for (let k = i + 1; k < n; k++) b[i] -= A[i][k] * b[k]; b[i] /= A[i][i]; } return b; }
+  const ROW = []; for (let g = 0; g < G; g++) { const x = new Array(11).fill(0); x[0] = 1; x[1 + (g >> 2)] = 1; x[9] = (g >> 1) & 1; x[10] = g & 1; ROW.push(x); }
+
+  function errors(cell, eps, n, mix, sd) {
+    const all = [], land = Array.from({ length: 8 }, () => []), group = Array.from({ length: G }, () => []), cnt = new Float64Array(G), tot = new Float64Array(G);
+    for (let i = 0; i < n; i++) { const g = cell[i], v = 3.1 + mix * EFF[g] + sd * eps[i]; all.push(v); land[g >> 2].push(v); group[g].push(v); cnt[g]++; tot[g] += v; }
+    const one = med(all), byLand = land.map((v) => (v.length ? med(v) : one)), byGroup = group.map((v, g) => (v.length ? med(v) : byLand[g >> 2]));
+    const A = Array.from({ length: 11 }, () => new Array(11).fill(0)), b = new Array(11).fill(0), mean = UI.sum(Array.from(tot)) / n;
+    for (let g = 0; g < G; g++) if (cnt[g]) for (let i = 0; i < 11; i++) if (ROW[g][i]) { b[i] += tot[g] - mean * cnt[g]; for (let j = 0; j < 11; j++) A[i][j] += cnt[g] * ROW[g][j]; }
+    for (let i = 0; i < 11; i++) A[i][i] += i ? 1 : 1e-6;   // лёгкое подтягивание к общему, как в практике урока
+    const w = solve(A, b), out = [0, 0, 0, 0];
+    for (let g = 0; g < G; g++) {
+      const mu = 3.1 + mix * EFF[g]; let line = mean; for (let i = 0; i < 11; i++) line += w[i] * ROW[g][i];
+      [one, byLand[g >> 2], byGroup[g], line].forEach((p, j) => { out[j] += W[g] * miss(p, mu, sd); });
+    }
+    return out;
+  }
+
+  const NAMES = ["одна медиана", "медиана по странам", "таблица из 32 групп", "регрессия"], COLORS = ["var(--context)", "--series-3", "--series-2", "--series-1"];
+  const st = { n: 200, sd: 0.6, mix: 1 }, L = Math.log10;
+  const c = UI.$("#controls");
+  UI.slider(c, { label: "Наблюдений в архиве", min: L(20), max: L(3000), step: 0.01, value: L(200), format: (v) => UI.num(size(v), 0), onInput: (v) => { st.n = size(v); draw(); } });
+  UI.slider(c, { label: "Случайность срока", min: 0.2, max: 1, step: 0.05, value: 0.6, onInput: (v) => { st.sd = v; later(); } });
+  UI.slider(c, { label: "Различия между группами", min: 0, max: 150, step: 10, value: 100, format: (v) => v + "%", onInput: (v) => { st.mix = v / 100; later(); } });
+  function size(v) { const n = Math.pow(10, v); return Math.min(3000, n < 100 ? Math.round(n) : n < 1000 ? Math.round(n / 10) * 10 : Math.round(n / 100) * 100); }
+
+  const chart = UI.chart(UI.$("#chart"), { height: 340, title: "Средняя ошибка на новых заявках, дней", x: { domain: [L(20), L(3000)], label: "наблюдений в архиве (шкала логарифмическая)", ticks: [20, 60, 200, 600, 1500, 3000].map(L), format: (v) => UI.num(Math.pow(10, v), 0) }, y: { domain: [0, 20], label: "дней" } });
+  UI.legend(UI.$("#legend"), [{ label: NAMES[0], color: "var(--context)" }, { label: NAMES[1], color: "var(--series-3)" }, { label: NAMES[2], color: "var(--series-2)" }, { label: NAMES[3], color: "var(--series-1)" }, { label: "предел: точнее не бывает", color: "var(--truth)", kind: "dash" }]);
+  const s = UI.stats(UI.$("#stats"), [{ key: "best", label: "Лучший способ" }, { key: "one", label: "Ошибка медианы" }, { key: "tab", label: "Таблица из 32 групп" }, { key: "line", label: "Регрессия" }, { key: "room", label: "Можно выиграть у медианы" }]);
+
+  let E = [], limit = 0, timer = null;
+  const later = () => { clearTimeout(timer); timer = setTimeout(run, 60); };
+  function run() {
+    E = SIZES.map((n) => { const t = [0, 0, 0, 0]; for (let k = 0; k < RUNS; k++) errors(CELL[k], EPS[k], n, st.mix, st.sd).forEach((v, j) => { t[j] += v / RUNS; }); return t; });
+    limit = 0; for (let g = 0; g < G; g++) limit += W[g] * miss(3.1 + st.mix * EFF[g], 3.1 + st.mix * EFF[g], st.sd);
+    draw();
+  }
+  function at(n) { const x = L(n); let i = 0; while (i < SIZES.length - 2 && x > L(SIZES[i + 1])) i++; const f = (x - L(SIZES[i])) / (L(SIZES[i + 1]) - L(SIZES[i])); return E[i].map((v, j) => v + f * (E[i + 1][j] - v)); }
+  function draw() {
+    const now = at(st.n), all = [].concat.apply([], E), lo = limit, hi = Math.max.apply(null, all), pad = Math.max(0.4, (hi - lo) * 0.1);
+    chart.setY([Math.max(0, lo - pad), hi + pad]); chart.clear();
+    chart.hline(limit, { color: "var(--truth)" });
+    NAMES.forEach((_, j) => chart.line(E.map((e, i) => [L(SIZES[i]), e[j]]), { color: COLORS[j], width: 2.4 }));
+    chart.vline(L(st.n), { color: "var(--axis)" });
+    chart.points(now.map((v, j) => [L(st.n), v, COLORS[j]]), { r: 4.5 });
+    chart.hover((x) => { const n = Math.max(20, Math.min(3000, Math.pow(10, x))), v = at(n); return { x: L(n), html: "<b>" + UI.num(size(L(n)), 0) + " наблюдений</b><br>" + NAMES.map((m, j) => m + ": " + UI.num(v[j], 1)).join("<br>") }; });
+    const best = Math.min.apply(null, now), close = now.findIndex((v) => v <= best * 1.005);   // при ничьей — самый простой
+    s.set("best", NAMES[close]); s.set("one", UI.num(now[0], 1) + " дн."); s.set("tab", UI.num(now[2], 1) + " дн."); s.set("line", UI.num(now[3], 1) + " дн."); s.set("room", UI.num(Math.max(0, now[0] - limit), 1) + " дн.");
+  }
+  run();
+})();
+</script>
+</body>
+</html>

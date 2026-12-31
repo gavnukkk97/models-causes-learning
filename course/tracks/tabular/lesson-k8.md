@@ -204,6 +204,7 @@ $$q = \frac{\text{цена нехватки}}{\text{цена нехватки} +
 - Hyndman R., Athanasopoulos G. [Forecasting: Principles and Practice](https://otexts.com/fpp3/) — бесплатная книга о прогнозах; базовые прогнозы и проверка по времени — глава 5, экспоненциальное сглаживание — глава 8.
 - [Документация scikit-learn: проверка для временных рядов](https://scikit-learn.org/stable/modules/cross_validation.html#time-series-split).
 - [Б10](../bayes/lesson-b10.md) — гладкая кривая с интервалом, когда точек мало; [Н9](../nn/lesson-n9.md) — фильтры, которые ищут форму внутри ряда; [К7](lesson-k7.md) — почему ошибке на одной проверке верить рано.
+- [В1](../choice/lesson-v1.md) — когда простого прогноза хватает и что показало соревнование M5.
 
 ---
 
