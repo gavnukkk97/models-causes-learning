@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>К11. Кого отдать человеку — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>К11. Кого отдать человеку и чему верить дальше</h1>
+  <p class="lead">Сверху: модель знает вероятность отмены, оператор за деньги узнаёт точный ответ. Снизу: обещание «ответим не позже…», которое ломается, когда мир меняется.</p>
+
+  <div class="card">
+    <div class="controls" id="money"></div>
+    <div id="hist"></div>
+    <div id="legend1"></div>
+    <div id="stats1"></div>
+  </div>
+
+  <div class="card">
+    <div class="controls" id="promise"></div>
+    <div id="days"></div>
+    <div id="legend2"></div>
+    <div id="stats2"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Поднимайте цену звонка от 100 до 3 000 ₽. Как сужается полоса броней для человека и когда она исчезает?<br>
+      2. Верните звонок на 700 ₽ и удешевите переселение до 1 000 ₽. Куда сдвинулась полоса и почему?<br>
+      3. Внизу поставьте замедление +100% и окно 3 дня, потом 40. Что вы теряете при коротком окне, а что при длинном?
+    </div>
+    <p class="note" style="margin-top:10px">Брони и ответы отелей придуманы. Вероятности сверху считаем откалиброванными: из броней с прогнозом 30% отменяют 30%. Снизу каждый день 60 заявок, показано среднее 30 повторов. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "К11", lesson: "course/tracks/tabular/lesson-k11.md" });
+
+  // ---------- верх: брони с вероятностью отмены ----------
+  const r = UI.rng(12), P = [];
+  for (let i = 0; i < 20000; i++) {
+    const lead = Math.min(240, Math.floor(Math.exp(r.normal(Math.log(24), 1)))), far = UI.logistic((lead - 30) / 5);
+    const past = r.bernoulli(0.5) ? 1 + r.poisson(2) : 0, bad = past ? r.binomial(past, Math.min(0.9, Math.pow(r.uniform(), 2.6))) / past : 0;
+    const price = Math.exp(r.normal(Math.log(6500), 0.5)), free = r.bernoulli(0.6) ? 1 : 0, meta = r.bernoulli(0.3) && !past ? 1 : 0;
+    P.push(UI.logistic(-2.9 + free * (0.3 + 2.3 * far) + 1.1 * meta + 2.6 * bad + 0.5 * Math.log(price / 6500) + (price > 12000 ? 0.7 : 0)));
+  }
+  const BINS = 40, H = new Array(BINS).fill(0);
+  P.forEach((p) => H[Math.min(BINS - 1, Math.floor(p * BINS))]++);
+  const top = Math.max.apply(null, H) / P.length;
+  const m = { busy: 6000, empty: 4000, call: 700 };
+  const mc = UI.$("#money");
+  UI.slider(mc, { label: "Звонок гостю, ₽", min: 100, max: 3000, step: 100, value: 700, format: (v) => UI.num(v, 0), onInput: (v) => { m.call = v; money(); } });
+  UI.slider(mc, { label: "Переселить гостя, ₽", min: 1000, max: 12000, step: 500, value: 6000, format: (v) => UI.num(v, 0), onInput: (v) => { m.busy = v; money(); } });
+  UI.slider(mc, { label: "Пустой номер, ₽", min: 1000, max: 12000, step: 500, value: 4000, format: (v) => UI.num(v, 0), onInput: (v) => { m.empty = v; money(); } });
+  const hist = UI.chart(UI.$("#hist"), { height: 280, title: "Брони по вероятности отмены", x: { domain: [0, 1], label: "вероятность отмены по модели", format: (v) => UI.pct(v, 0) }, y: { domain: [0, top * 1.12], label: "доля броней", format: (v) => UI.pct(v, 0) } });
+  UI.legend(UI.$("#legend1"), [
+    { label: "модель решает сама: оставить номер", color: "var(--series-1)", kind: "area" },
+    { label: "звонит человек", color: "var(--series-2)", kind: "area" },
+    { label: "модель решает сама: перепродать", color: "var(--series-3)", kind: "area" },
+  ]);
+  const s1 = UI.stats(UI.$("#stats1"), [{ key: "band", label: "Звоним при вероятности" }, { key: "share", label: "Броней у человека" }, { key: "rule", label: "Цена брони по правилу" }, { key: "auto", label: "Всё решает модель" }, { key: "all", label: "Звоним всем" }]);
+
+  function money() {
+    const lo = m.call / m.empty, hi = 1 - m.call / m.busy, cut = m.busy / (m.busy + m.empty), on = lo < hi;
+    let a = 0, b = 0, n = 0;
+    P.forEach((p) => { const e = Math.min(p * m.empty, (1 - p) * m.busy); a += e; if (e > m.call) { b += m.call; n++; } else b += e; });
+    hist.clear();
+    hist.bars(H.map((h, i) => { const x = (i + 0.5) / BINS, c = on && x > lo && x < hi ? "--series-2" : x > cut ? "--series-3" : "--series-1"; return [x, h / P.length, c]; }), { width: 0.8 / BINS });
+    if (on) { hist.vline(lo, { color: "var(--truth)" }); hist.vline(hi, { color: "var(--truth)" }); } else hist.vline(cut, { color: "var(--truth)" });
+    hist.hover((x) => { const p = Math.max(0, Math.min(1, x)); return { x: p, html: "<b>вероятность " + UI.pct(p, 0) + "</b><br>оставить: риск " + UI.rub(p * m.empty) + "<br>перепродать: риск " + UI.rub((1 - p) * m.busy) + "<br>позвонить: " + UI.rub(m.call) }; });
+    s1.set("band", on ? "от " + UI.pct(lo, 0) + " до " + UI.pct(hi, 0) : "никогда");
+    s1.set("share", UI.pct(n / P.length, 0)); s1.set("rule", UI.rub(b / P.length)); s1.set("auto", UI.rub(a / P.length)); s1.set("all", UI.rub(m.call));
+  }
+
+  // ---------- низ: обещание времени ответа ----------
+  const DAYS = 140, CH = 60, PER = 60, PRE = 40, RUNS = 30, c = { level: 0.9, slow: 1.5, win: 10 };
+  const pc = UI.$("#promise");
+  UI.slider(pc, { label: "Сдержать обещаний", min: 80, max: 98, step: 1, value: 90, format: (v) => v + "%", onInput: (v) => { c.level = v / 100; later(); } });
+  UI.slider(pc, { label: "Отели стали отвечать дольше на", min: 0, max: 100, step: 10, value: 50, format: (v) => v + "%", onInput: (v) => { c.slow = 1 + v / 100; later(); } });
+  UI.slider(pc, { label: "Поправка по последним дням", min: 1, max: 40, step: 1, value: 10, format: (v) => v + " дн.", onInput: (v) => { c.win = v; later(); } });
+  const dch = UI.chart(UI.$("#days"), { height: 290, title: "Нарушенные обещания по дням", x: { domain: [0, DAYS], label: "день" }, y: { domain: [0, 0.5], label: "нарушено", format: (v) => UI.pct(v, 0) } });
+  UI.legend(UI.$("#legend2"), [
+    { label: "поправка раз и навсегда", color: "var(--series-2)", kind: "line" },
+    { label: "поправка по последним дням", color: "var(--series-1)", kind: "line" },
+    { label: "сколько разрешено", color: "var(--truth)", kind: "dash" },
+  ]);
+  const s2 = UI.stats(UI.$("#stats2"), [{ key: "fix", label: "Навсегда: нарушено после перемены" }, { key: "mov", label: "По последним: первые 10 дней" }, { key: "end", label: "По последним: дальше" }, { key: "len", label: "До перемены обещание гуляет на" }]);
+
+  // один раз: заявки (логарифм времени относительно ожидаемого и само ожидание)
+  const q = UI.rng(77), MU = [], EPS = [], N = (DAYS + PRE) * PER;
+  for (let k = 0; k < RUNS; k++) {
+    const a = new Float64Array(N), e = new Float64Array(N);
+    for (let i = 0; i < N; i++) {
+      const small = q.bernoulli(0.35) ? 1 : 0, mu = 2.6 + (q.bernoulli(0.3) ? 0.8 : 0) + 0.5 * small - 0.08 * q.int(2, 5) + 0.6 * q.uniform();
+      a[i] = Math.exp(mu); e[i] = Math.exp(mu + (0.3 + 0.55 * small) * q.normal(0, 1));
+    }
+    MU.push(a); EPS.push(e);
+  }
+  let timer = null;
+  const later = () => { clearTimeout(timer); timer = setTimeout(promise, 40); };
+  function promise() {
+    const F = new Float64Array(DAYS), M = new Float64Array(DAYS), len = [];
+    const kth = (arr) => { arr.sort(); return arr[Math.min(arr.length, Math.ceil((arr.length + 1) * c.level)) - 1]; };
+    for (let k = 0; k < RUNS; k++) {
+      const p = MU[k], y = EPS[k], t = (i) => (i >= (PRE + CH) * PER ? c.slow : 1) * y[i];
+      const over = new Float64Array(N); for (let i = 0; i < N; i++) over[i] = t(i) - p[i];            // модель обещает обычное время, поправка — квантиль превышений
+      const fix = kth(over.slice(0, PRE * PER));
+      let lo = 1e9, hi = -1e9;
+      for (let d = 0; d < DAYS; d++) {
+        const s = (PRE + d) * PER, add = kth(over.slice(s - c.win * PER, s)); let f = 0, g = 0;
+        for (let i = s; i < s + PER; i++) { if (over[i] > fix) f++; if (over[i] > add) g++; }
+        F[d] += f / PER / RUNS; M[d] += g / PER / RUNS;
+        if (d < CH) { lo = Math.min(lo, add); hi = Math.max(hi, add); }
+      }
+      len.push(hi - lo);
+    }
+    const line = (v) => Array.from(v, (y, i) => [i + 1, y]);
+    dch.setY([0, Math.max(0.3, Math.max.apply(null, Array.from(F)) * 1.15)]);
+    dch.clear();
+    dch.hline(1 - c.level, { color: "var(--truth)" });
+    dch.vline(CH + 0.5, { color: "var(--axis)" });
+    dch.line(line(F), { color: "--series-2", width: 2.2 });
+    dch.line(line(M), { color: "--series-1", width: 2.2 });
+    dch.hover((x) => { const i = Math.max(0, Math.min(DAYS - 1, Math.round(x) - 1)); return { x: i + 1, html: "<b>день " + (i + 1) + "</b><br>навсегда: " + UI.pct(F[i], 0) + "<br>по последним: " + UI.pct(M[i], 0) }; });
+    s2.set("fix", UI.pct(UI.mean(Array.from(F.slice(CH))), 0));
+    s2.set("mov", UI.pct(UI.mean(Array.from(M.slice(CH, CH + 10))), 0));
+    s2.set("end", UI.pct(UI.mean(Array.from(M.slice(CH + 10))), 0));
+    s2.set("len", "±" + UI.num(UI.mean(len) / 2, 0) + " мин");
+  }
+  money(); promise();
+})();
+</script>
+</body>
+</html>

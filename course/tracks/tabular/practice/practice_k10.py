@@ -153,7 +153,7 @@ def topics(kind, k, seed):
     if kind == "NMF":
         m = NMF(k, init="random", random_state=seed, max_iter=400, tol=1e-3)
         return m.fit_transform(X), m.components_
-    m = LatentDirichletAllocation(k, random_state=seed, max_iter=8, learning_method="online", batch_size=1024, doc_topic_prior=0.1, topic_word_prior=0.05)
+    m = LatentDirichletAllocation(k, random_state=seed, max_iter=5, learning_method="online", batch_size=2048, doc_topic_prior=0.1, topic_word_prior=0.05)
     return m.fit_transform(C), m.components_
 
 
@@ -248,14 +248,14 @@ def learn(A, t):
 
 report("правило: возврат | верн | деньги", rule)
 size_f1 = {}
+V = TfidfVectorizer(analyzer=clean, min_df=1, sublinear_tf=True).fit_transform(docs)
 for n in (50, 100, 200, 400, 600):
-    v = TfidfVectorizer(analyzer=clean, min_df=1, sublinear_tf=True).fit(docs)
     f = []
     for s in range(12):
         i = np.random.default_rng(s).permutation(N)[:n]
         if is_refund[i].sum() < 2:
             continue
-        p, t = learn(v.transform(docs[i]), is_refund[i]).predict(4.5 * v.transform(docs[rest])), is_refund[rest]
+        p, t = learn(V[i], is_refund[i]).predict(4.5 * V[rest]), is_refund[rest]
         f.append(2 * np.sum(p * t) / (p.sum() + t.sum()))
     size_f1[n] = np.mean(f)
 p, t = rule[rest], is_refund[rest]
