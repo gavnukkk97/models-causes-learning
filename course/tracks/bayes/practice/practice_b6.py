@@ -467,7 +467,79 @@ if pm_ok:
     pm_extra = extra(pm_a, pm_b).ravel()
 
 # %% [markdown]
-# ## 7. Ответ маркетингу и сверка методов
+# ## 7. Вариационный вывод: быстро и слишком уверенно
+#
+# Вместо выборки ищем ближайшее к апостериору распределение из простого семейства: максимизируем
+# среднее по q от log p(θ, данные) плюс энтропию q. Семейств два: нормальное с независимыми
+# параметрами и нормальное с любой корреляцией. Работаем в координатах (log a, log b).
+
+# %%
+from scipy.optimize import minimize
+
+node, wt = np.polynomial.hermite_e.hermegauss(20)             # узлы для среднего по нормальному шуму
+E1, E2 = np.meshgrid(node, node, indexing="ij")
+NOISE = np.column_stack([E1.ravel(), E2.ravel()])
+WT = np.outer(wt, wt).ravel() / wt.sum() ** 2
+
+
+def log_post_log(u):
+    """log_post в координатах u = (log a, log b): с якобианом перехода."""
+    return log_post(np.exp(u)) + u.sum()
+
+
+def neg_elbo(par, full):
+    L_ = np.array([[np.exp(par[2]), 0], [par[4] if full else 0.0, np.exp(par[3])]])
+    pts = par[:2] + NOISE @ L_.T
+    return -(WT @ np.array([log_post_log(u) for u in pts]) + par[2] + par[3])
+
+
+vi = {}
+for name, full in [("независимые параметры", False), ("с корреляцией", True)]:
+    t0 = time.time()
+    res = minimize(neg_elbo, np.r_[np.log([150, 250]), -2, -2, [0.1] if full else []], args=(full,), method="L-BFGS-B")
+    L_ = np.array([[np.exp(res.x[2]), 0], [res.x[4] if full else 0.0, np.exp(res.x[3])]])
+    s = np.exp(res.x[:2] + np.random.default_rng(4).normal(size=(40_000, 2)) @ L_.T)
+    e = extra(*s.T)
+    vi[name] = (res.x[:2], L_ @ L_.T, e)
+    print(f"вариационный вывод, {name}: {time.time() - t0:.1f} с, sd a = {s[:, 0].std():.1f}, sd b = {s[:, 1].std():.1f} "
+          f"(эталон {sd_a:.1f} и {sd_b:.1f}); +броней {e.mean():.1f}, 89% от {np.quantile(e, 0.055):.1f} до {np.quantile(e, 0.945):.1f}, "
+          f"P(≥ {PAYBACK}) = {np.mean(e >= PAYBACK):.3f}")
+order_g = np.argsort(EX_G.ravel()); cum = np.cumsum(W.ravel()[order_g])
+print(f"эталон: 89% от {EX_G.ravel()[order_g][np.searchsorted(cum, 0.055)]:.1f} до {EX_G.ravel()[order_g][np.searchsorted(cum, 0.945)]:.1f}")
+
+fig, axes = style.figure(1, 2, size=(11, 4.4))
+ax = axes[0]
+WL = W * AA * BB                                              # плотность в логарифмических координатах
+top = np.argsort(-WL.ravel())                                 # уровни, внутри которых лежит 50 и 89% массы
+mass = np.cumsum(W.ravel()[top])
+lv = [WL.ravel()[top][np.searchsorted(mass, q_)] for q_ in (0.89, 0.5)]
+ax.contour(np.log(AA), np.log(BB), WL, levels=lv, colors=style.GREY, linewidths=1.4)
+for (name, (m_, C_, _)), c in zip(vi.items(), (style.C2, style.C1)):
+    ell = m_[:, None] + r89 * np.linalg.cholesky(C_) @ np.vstack([np.cos(t), np.sin(t)])
+    ax.plot(ell[0], ell[1], color=c, lw=2, label=name)
+ax.set_xlim(np.log(80), np.log(420)); ax.set_ylim(np.log(70), np.log(900))
+ax.set_xticks(np.log([100, 150, 200, 300, 400]), [100, 150, 200, 300, 400])
+ax.set_yticks(np.log([100, 200, 400, 800]), [100, 200, 400, 800])
+ax.set_xlabel("a — потолок, броней в неделю (лог-шкала)")
+ax.set_ylabel("b — масштаб насыщения, тыс. ₽ (лог-шкала)")
+ax.legend(loc="upper left")
+style.title(ax, "Апостериор и два приближения", "серое — сетка, 50 и 89% массы; цветное — эллипсы 89%")
+ax = axes[1]
+xx_ = np.linspace(0, 120, 400)
+bins_ = np.linspace(0, 120, 61); mid_ = (bins_[1:] + bins_[:-1]) / 2
+d_, _ = np.histogram(EX_G.ravel(), bins=bins_, weights=W.ravel(), density=True)
+ax.plot(mid_, d_, color=style.TRUTH, ls="--", lw=1.6, label="сетка")
+for (name, (_, _, e)), c in zip(vi.items(), (style.C2, style.C1)):
+    ax.plot(xx_, stats.gaussian_kde(e[:8000])(xx_), color=c, label=name)
+ax.axvline(PAYBACK, color=style.INK2, ls="--", lw=1.2)
+ax.set_yticks([]); ax.set_xlim(0, 120); ax.set_ylim(0)
+ax.set_xlabel("дополнительные брони в неделю")
+ax.legend(loc="upper right")
+style.title(ax, "Прирост броней", "вертикальный пунктир — окупаемость, +50")
+style.save(fig, IMG / "b6_vi.png")
+
+# %% [markdown]
+# ## 8. Ответ маркетингу и сверка методов
 
 # %%
 hmc_s = hm[:, 200:].reshape(-1, 2)
@@ -478,6 +550,8 @@ answers = {
     "Метрополис, шаг 25": (extra(*met_s.T).mean(), np.mean(extra(*met_s.T) >= PAYBACK)),
     "свой HMC": (extra(*hmc_s.T).mean(), np.mean(extra(*hmc_s.T) >= PAYBACK)),
 }
+for name in vi:
+    answers[f"вариационный, {name}"] = (vi[name][2].mean(), np.mean(vi[name][2] >= PAYBACK))
 if pm_ok:
     answers["PyMC (NUTS)"] = (pm_extra.mean(), np.mean(pm_extra >= PAYBACK))
 print("\nМетод                          +броней в неделю   P(окупится)")

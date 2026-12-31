@@ -302,6 +302,54 @@ for name, s in {"20 метрик": scores[:, 0], "20 метрик и 8 почт�
           ", ".join(f"{a} {abs(np.corrcoef(s, hidden[a])[0, 1]):.2f}" for a in AXES))
 
 # %% [markdown]
+# ## 7. Карта вместо осей: t-SNE и его обещания
+#
+# t-SNE раскладывает клиентов на плоскости так, чтобы соседи остались соседями. Проверим на данных, где
+# правда известна: три группы — две рядом, третья далеко, и одна из них втрое плотнее. А потом — на
+# облаке, где групп нет вовсе.
+
+# %%
+from sklearn.manifold import TSNE
+
+r2 = np.random.default_rng(8)
+centers = np.array([[0, 0], [5, 0], [40, 0]]) @ np.eye(2, 10)
+known = np.repeat([0, 1, 2], 150)
+pts = centers[known] + r2.normal(size=(450, 10)) * np.array([1.0, 0.3, 1.0])[known, None]
+cloud = r2.normal(size=(450, 10))
+maps = {p: TSNE(perplexity=p, init="random", random_state=1).fit_transform(pts) for p in (5, 50)}
+flat_map = TSNE(perplexity=5, init="random", random_state=1).fit_transform(cloud)
+
+
+def shape(M, g):
+    c = np.array([M[g == j].mean(0) for j in range(3)])
+    rad = [np.sqrt(((M[g == j] - c[j]) ** 2).sum(1).mean()) for j in range(3)]
+    return np.linalg.norm(c[0] - c[1]), np.linalg.norm(c[0] - c[2]), rad
+
+
+for name, M in [("на самом деле", pts), ("t-SNE, перплексия 5", maps[5]), ("t-SNE, перплексия 50", maps[50])]:
+    a, b, rad = shape(M, known)
+    print(f"{name}: до дальней группы в {b / a:.1f} раза дальше, чем до ближней; радиусы групп относительно первой 1 : {rad[1] / rad[0]:.2f} : {rad[2] / rad[0]:.2f}")
+from sklearn.neighbors import NearestNeighbors
+def kept(A, B, k=10):
+    f = lambda M: NearestNeighbors(n_neighbors=k + 1).fit(M).kneighbors(M)[1][:, 1:]
+    return np.mean([len(set(x) & set(y)) / k for x, y in zip(f(A), f(B))])
+print(f"из десяти ближайших соседей на карте осталось: группы {kept(pts, maps[50]):.2f}, облако без групп {kept(cloud, flat_map):.2f}; PCA на плоскость: {kept(pts, pca(pts)[2][:, :2]):.2f} и {kept(cloud, pca(cloud)[2][:, :2]):.2f}")
+
+fig, axes = style.figure(1, 4, size=(13, 3.7))
+two_d = pts[:, :2]
+for ax, M, g, (t1, t2) in zip(axes, [two_d, maps[5], maps[50], flat_map], [known, known, known, None],
+                              [("Как на самом деле", "две оси из десяти"), ("t-SNE, перплексия 5", "те же клиенты"), ("t-SNE, перплексия 50", "те же клиенты"), ("t-SNE на облаке без групп", "перплексия 5")]):
+    if g is None:
+        ax.plot(M[:, 0], M[:, 1], "o", ms=3, color=style.GREY)
+    else:
+        for j, c in enumerate([style.C1, style.C2, style.C3]):
+            ax.plot(M[g == j, 0], M[g == j, 1], "o", ms=3, color=c)
+    ax.set_xticks([]); ax.set_yticks([]); ax.grid(False)
+    ax.set_aspect("equal", "datalim")
+    style.title(ax, t1, t2)
+style.save(fig, IMG / "k5_tsne.png")
+
+# %% [markdown]
 # ## Задания
 #
 # 1. Посчитайте индекс по пяти метрикам вместо двадцати: сессии, поиски, заказы, средний чек,

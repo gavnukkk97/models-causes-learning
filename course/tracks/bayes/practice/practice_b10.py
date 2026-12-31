@@ -157,6 +157,26 @@ style.note(fig, "Синяя линия и полоса — среднее и 89%
 style.save(fig, IMG / "b10_update.png")
 
 # %% [markdown]
+# ### Та же кривая без вероятностей: ядровая гребневая регрессия
+#
+# Штраф за негладкость вместо априора: минимизируем сумму квадратов ошибок плюс λ · (норма кривой в
+# пространстве ядра)². Если шум у всех точек одинаковый и λ равна его дисперсии, ответ обязан
+# совпасть со средним гауссовского процесса.
+
+# %%
+from sklearn.kernel_ridge import KernelRidge
+
+even = np.full(len(price), 0.02)                               # одинаковая дисперсия шума у каждой цены
+gp_mean, gp_cov, _ = gp_posterior(price, y, even, GRID, 0.7, 200)
+kern = lambda a, b: rbf(a, b, 0.7, 200) + SHIFT ** 2
+ridge = KernelRidge(alpha=0.02, kernel="precomputed").fit(kern(price, price), y - MEAN)
+kr = MEAN + ridge.predict(kern(GRID, price))
+print(f"ядровая гребневая регрессия и среднее ГП: наибольшее расхождение на шкале логита {np.abs(kr - gp_mean).max():.1e}")
+for lam_ in (0.002, 0.2, 2.0):
+    other = MEAN + KernelRidge(alpha=lam_, kernel="precomputed").fit(kern(price, price), y - MEAN).predict(kern(GRID, price))
+    print(f"  при λ = {lam_}: расхождение до {np.abs(logistic(other) - logistic(gp_mean)).max() * 100:.1f} п. п. спроса")
+
+# %% [markdown]
 # ## 3. Длину тоже не знаем
 #
 # Размах и длину ядра нельзя взять с потолка, но у них есть правдоподобие: насколько вероятны

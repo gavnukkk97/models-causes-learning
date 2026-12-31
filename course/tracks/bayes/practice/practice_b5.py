@@ -409,6 +409,37 @@ print(f"Степень {best} с регуляризирующим априоро
 print(f"Время практики: {time.time() - T0:.0f} с")
 
 # %% [markdown]
+# ## 8. Бритва Оккама: правдоподобие модели целиком
+#
+# Новая карточка отеля: 100 просмотров, k броней. Две модели. «Как обычно»: конверсия около 10%, априор
+# Beta(50, 450). «Любая»: равномерный априор от 0 до 100%. Вероятность увидеть k под каждой моделью —
+# интеграл по всем её конверсиям; для пары «бета и биномиальное» он считается точно.
+
+# %%
+from scipy import stats
+
+ks = np.arange(0, 101)
+usual, anyp = stats.betabinom(100, 50, 450), stats.betabinom(100, 1, 1)
+print("«как обычно»: 95% конверсий в априоре между", " и ".join(f"{100 * v:.1f}%" for v in stats.beta(50, 450).ppf([0.025, 0.975])))
+print(f"сумма вероятностей по всем k: {usual.pmf(ks).sum():.3f} и {anyp.pmf(ks).sum():.3f}; «любая» даёт каждому k по {anyp.pmf(10):.4f}")
+for k_ in (10, 14, 16, 18, 20, 30):
+    a, b = usual.pmf(k_), anyp.pmf(k_)
+    best = stats.binom(100, k_ / 100).pmf(k_)
+    print(f"броней {k_}: «как обычно» {a:.4f}, «любая» {b:.4f}, отношение {a / b:.2f}; вероятность «как обычно» при равных шансах {a / (a + b):.2f}; лучшая точка «любой» дала бы {best:.3f}")
+narrower = stats.betabinom(100, 2, 18)
+print(f"если «любую» заменить на Beta(2, 18): при 10 бронях отношение {usual.pmf(10) / narrower.pmf(10):.2f}, при 20 — {usual.pmf(20) / narrower.pmf(20):.2f}")
+fig, ax = style.figure(size=(8.6, 4.0))
+show = ks[:41]
+ax.bar(show, usual.pmf(show), width=0.8, color=style.C1, label="«как обычно»: около 10%")
+ax.step(np.r_[show, 41] - 0.5, np.r_[anyp.pmf(show), anyp.pmf(40)], where="post", color=style.C2, lw=2, label="«любая»: от 0 до 100%")
+ax.set_xlabel("броней на 100 просмотров")
+ax.set_ylabel("вероятность по модели")
+ax.yaxis.set_major_formatter(lambda v, _: f"{v:.0%}")
+ax.legend(loc="upper right")
+style.title(ax, "Что обещает каждая модель до того, как увидела данные", "по всем k от 0 до 100 каждая модель раздаёт ровно 100%")
+style.save(fig, IMG / "b5_occam.png")
+
+# %% [markdown]
 # ## Задания
 #
 # 1. Сократите прошлый сезон до 12 недель (`WEEKS = np.arange(22, 34)`). Какую степень теперь

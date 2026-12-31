@@ -281,6 +281,26 @@ print(f"доля отмен на новых {yn.mean():.4f}")
 for name in fits:
     print(name, "обещано → случилось:", " ".join(f"{a:.2f}→{b:.2f}" for a, b in zip(*curves[name])))
 
+# %% [markdown]
+# Калибровку часто сворачивают в одно число — ECE: средний по группам разрыв «обещано − случилось», с весом
+# по числу броней. Проверим его на прогнозе, который откалиброван идеально: на настоящих вероятностях.
+
+# %%
+def ece(p, t, k=10):
+    q = np.quantile(p, np.linspace(0, 1, k + 1))
+    g = np.clip(np.searchsorted(q, p, side="right") - 1, 0, k - 1)
+    return sum(abs(p[g == i].mean() - t[g == i].mean()) * np.mean(g == i) for i in range(k) if np.any(g == i))
+
+
+for name, m in fits.items():
+    s = m.predict_proba(Xn)[:, 1]
+    print(f"ECE: {name} {ece(s, yn):.3f}, после калибровки {ece(platt(m.predict_proba(Xc)[:, 1], yc, s)[0], yn):.3f}")
+ideal = new["p_true"].to_numpy()
+rr = np.random.default_rng(31)
+for size in (300, 1000, 3000, 20_000):
+    vals = {k: np.mean([ece(ideal[i], rr.random(size) < ideal[i], k) for i in (rr.integers(0, len(ideal), size) for _ in range(200))]) for k in (10, 50)}
+    print(f"идеальный прогноз, броней {size}: ECE в среднем {vals[10]:.3f} при 10 группах и {vals[50]:.3f} при 50")
+
 # %%
 fig, axes = style.figure(1, 3, size=(11, 4.0), sharey=True)
 for ax, name in zip(axes, fits):
