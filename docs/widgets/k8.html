@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>К8. Прогноз ряда — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>К8. Сколько недель помнить</h1>
+  <p class="lead">Прогноз на 28 дней без модели: берём обычный понедельник, обычный вторник и так далее — среднее за последние несколько недель. Короткая память ловит случайность, длинная отстаёт от роста.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div class="controls" id="when"></div>
+    <div id="fan"></div>
+    <div id="legend1"></div>
+  </div>
+
+  <div class="card">
+    <div id="curve"></div>
+    <div id="legend2"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Поставьте рост 80% в год и найдите лучшую память. Теперь уберите рост и увеличьте случайность до 25%. Куда сдвинулась нижняя точка кривой?<br>
+      2. Снимите «Учитывать календарь акций» и сдвигайте дату прогноза. В какие дни прогноз ошибается сильнее всего и можно ли было знать об этом заранее?<br>
+      3. Включите «Спрос упал на 30%» и сдвигайте дату прогноза через перелом. Сколько проверок подряд интервал врёт и как это зависит от памяти?
+    </div>
+    <p class="note" style="margin-top:10px">Ряд создаётся в браузере: рост, неделя, акции раз в пять недель, медленные колебания и случайность. Интервал — 5-й и 95-й процентили ошибок прошлых прогнозов, которые к этой дате уже можно было проверить. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "К8", lesson: "course/tracks/tabular/lesson-k8.md" });
+
+  const N = 1100, H = 28, WEEK = [0.08, 0.1, 0.06, 0.02, -0.05, -0.15, -0.06];
+  const KS = [1, 2, 3, 4, 5, 6, 8, 10, 13, 17, 21, 26], ORIGINS = [];
+  for (let o = N - 1 - H; ORIGINS.length < 46; o -= 14) ORIGINS.unshift(o);
+  const FIRST = 20, BREAK = ORIGINS[32] + 1;          // раньше FIRST прогнозов для интервала мало; перелом — сразу после даты № 32
+  const state = { k: 4, growth: 20, noise: 6, cal: true, brk: false, at: 30, seed: 3 };
+
+  function simulate() {
+    const r = UI.rng(500 + state.seed), y = new Float64Array(N), promo = new Uint8Array(N);
+    for (let s = 15; s < N - 4; s += 35) { const a = s + r.int(0, 12); for (let i = 0; i < 3; i++) promo[a + i] = 1; }
+    let slow = 0;
+    for (let t = 0; t < N; t++) {
+      slow = 0.75 * slow + r.normal(0, 0.035);
+      let m = Math.log(600) + Math.log(1 + state.growth / 100) * (t - N) / 365 + WEEK[t % 7] + slow + r.normal(0, state.noise / 100);
+      if (promo[t]) m += 0.35;
+      if (state.brk && t >= BREAK) m += Math.log(0.7);
+      y[t] = Math.exp(m);
+    }
+    return { y, promo };
+  }
+
+  // прогноз от дня o: среднее k последних обычных таких же дней недели, в акцию — с поправкой
+  function forecast(d, o, k) {
+    const mean = new Array(7).fill(0), cnt = new Array(7).fill(0);
+    for (let t = o; t >= 0 && t > o - 7 * (k + 12); t--) {
+      const w = t % 7;
+      if (cnt[w] < k && !(state.cal && d.promo[t])) { mean[w] += d.y[t]; cnt[w]++; }
+    }
+    const out = new Array(H);
+    for (let h = 1; h <= H; h++) { const w = (o + h) % 7; out[h - 1] = (mean[w] / cnt[w]) * (state.cal && d.promo[o + h] ? Math.exp(0.35) : 1); }
+    return out;
+  }
+  function wape(d, o, f) { let a = 0, b = 0; for (let h = 0; h < H; h++) { a += Math.abs(d.y[o + 1 + h] - f[h]); b += d.y[o + 1 + h]; } return [a, b]; }
+
+  // ---------- элементы управления ----------
+  const ctl = UI.$("#controls");
+  UI.slider(ctl, { label: "Память, недель", min: 0, max: KS.length - 1, step: 1, value: KS.indexOf(state.k), format: (i) => String(KS[i]), onInput: (i) => { state.k = KS[i]; draw(); } });
+  UI.slider(ctl, { label: "Рост за год", min: -30, max: 100, step: 10, value: state.growth, format: (v) => UI.signed(v, 0, "%"), onInput: (v) => { state.growth = v; draw(); } });
+  UI.slider(ctl, { label: "Случайность дня", min: 0, max: 30, step: 1, value: state.noise, format: (v) => "±" + v + "%", onInput: (v) => { state.noise = v; draw(); } });
+  UI.check(ctl, { label: "Учитывать календарь акций", checked: state.cal, onChange: (v) => { state.cal = v; draw(); } });
+  UI.check(ctl, { label: "Спрос упал на 30%", checked: state.brk, onChange: (v) => { state.brk = v; draw(); } });
+  UI.button(ctl, { label: "Другой ряд", primary: true, onClick: () => { state.seed++; draw(); } });
+  UI.slider(UI.$("#when"), { label: "Дата прогноза", min: FIRST, max: ORIGINS.length - 1, step: 1, value: state.at, format: (i) => "проверка " + (i - FIRST + 1) + " из " + (ORIGINS.length - FIRST), onInput: (v) => { state.at = v; draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "one", label: "Ошибка этого прогноза, WAPE" },
+    { key: "all", label: "В среднем по всем датам" },
+    { key: "cover", label: "Дней внутри интервала" },
+    { key: "best", label: "Лучшая память" },
+  ]);
+  const fan = UI.chart(UI.$("#fan"), { height: 360, title: "Прогноз на 28 дней", x: { domain: [-56, 28], label: "дней от даты прогноза", ticks: [-56, -42, -28, -14, 0, 14, 28] }, y: { domain: [0, 1000], label: "броней в день" } });
+  UI.legend(UI.$("#legend1"), [
+    { label: "известно в день прогноза", color: "var(--context)", kind: "line" },
+    { label: "прогноз", color: "var(--series-1)", kind: "line" },
+    { label: "90% интервал", color: "var(--series-1)", kind: "area" },
+    { label: "факт", color: "var(--truth)", kind: "dot" },
+    { label: "акция", color: "var(--series-2)", kind: "dot" },
+  ]);
+  const curve = UI.chart(UI.$("#curve"), { height: 280, title: "Средняя ошибка при разной памяти", x: { domain: [0, 27], label: "недель в среднем", ticks: [1, 4, 8, 13, 17, 21, 26] }, y: { domain: [0, 0.3], label: "WAPE", format: (v) => UI.pct(v, 0) } });
+  UI.legend(UI.$("#legend2"), [
+    { label: "WAPE по всем датам прогноза", color: "var(--series-1)", kind: "line" },
+    { label: "выбранная память", color: "var(--series-2)", kind: "dot" },
+  ]);
+
+  function draw() {
+    const d = simulate(), shown = ORIGINS.slice(FIRST);
+    const err = KS.map((k) => { let a = 0, b = 0; shown.forEach((o) => { const w = wape(d, o, forecast(d, o, k)); a += w[0]; b += w[1]; }); return a / b; });
+    let best = 0; err.forEach((v, i) => { if (v < err[best]) best = i; });
+
+    const o = ORIGINS[state.at], f = forecast(d, o, state.k), past = [];
+    ORIGINS.forEach((q) => { if (q + H <= o) forecast(d, q, state.k).forEach((v, h) => past.push(d.y[q + 1 + h] / v)); });
+    const lo = UI.quantile(past, 0.05), hi = UI.quantile(past, 0.95);
+    let inside = 0;
+    f.forEach((v, h) => { const x = d.y[o + 1 + h] / v; if (x >= lo && x <= hi) inside++; });
+
+    const back = [], fact = [], pr = [];
+    for (let t = -55; t <= 0; t++) { back.push([t, d.y[o + t]]); if (d.promo[o + t]) pr.push([t, d.y[o + t]]); }
+    for (let h = 1; h <= H; h++) { fact.push([h, d.y[o + h]]); if (d.promo[o + h]) pr.push([h, d.y[o + h]]); }
+    const F = f.map((v, h) => [h + 1, v]);
+    const top = Math.max.apply(null, back.concat(fact, F.map((p) => [0, p[1] * hi])).map((p) => p[1]));
+    fan.setY([0, top * 1.08]);
+    fan.clear();
+    fan.band(F.map((p) => [p[0], p[1] * lo]), F.map((p) => [p[0], p[1] * hi]), { color: "--series-1", opacity: 0.18 });
+    fan.line(back, { color: "--context", width: 1.8 });
+    fan.line(F, { color: "--series-1", width: 2.4 });
+    fan.points(fact, { color: "var(--truth)", r: 3.2 });
+    fan.points(pr, { color: "--series-2", r: 4.2 });
+    fan.vline(0, { color: "--context", dash: "" });
+    fan.hover((x) => {
+      const h = Math.round(x);
+      if (h < -55 || h > H) return null;
+      if (h <= 0) return { x: h, html: "<b>" + UI.num(d.y[o + h], 0) + "</b> броней" };
+      const v = f[h - 1];
+      return { x: h, html: "<b>день " + h + "</b><br>прогноз: " + UI.num(v, 0) + " (" + UI.num(v * lo, 0) + "–" + UI.num(v * hi, 0) + ")<br>факт: " + UI.num(d.y[o + h], 0) };
+    });
+
+    const ki = KS.indexOf(state.k), w = wape(d, o, f);
+    curve.setY([0, Math.max.apply(null, err) * 1.12]);
+    curve.clear();
+    curve.line(KS.map((k, i) => [k, err[i]]), { color: "--series-1", width: 2.4 });
+    curve.points([[state.k, err[ki]]], { color: "--series-2", r: 6 });
+    curve.hover((x) => { let i = 0; KS.forEach((k, j) => { if (Math.abs(k - x) < Math.abs(KS[i] - x)) i = j; }); return { x: KS[i], html: "<b>память " + KS[i] + " нед.</b><br>WAPE " + UI.pct(err[i], 1) }; });
+
+    stats.set("one", UI.pct(w[0] / w[1], 1));
+    stats.set("all", UI.pct(err[ki], 1));
+    stats.set("cover", inside + " из " + H);
+    stats.set("best", KS[best] + " нед.");
+  }
+  draw();
+})();
+</script>
+</body>
+</html>
