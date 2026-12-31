@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>К9. Рекомендации — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+<style>
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 12px; }
+  .chips button { padding: 5px 10px; font-size: 13px; border-radius: 999px; }
+  .chips .t { flex-basis: 100%; font-size: 12.5px; color: var(--text-secondary); margin-top: 4px; }
+  .rec { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 10px; }
+  .rec > div { border: 1px solid var(--border, var(--axis)); border-radius: 10px; padding: 10px 12px; }
+  .rec .n { font-size: 12px; color: var(--text-secondary); }
+  .rec .p { font-weight: 650; margin: 2px 0 4px; }
+  .rec .w { font-size: 12.5px; color: var(--text-secondary); line-height: 1.35; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>К9. Пять карточек для одного клиента</h1>
+  <p class="lead">Отметьте, где клиент уже был. Рекомендатель не знает ни тем, ни описаний — только поездки 3 000 других людей. Посмотрите, что он посоветует и из-за какой поездки.</p>
+
+  <div class="card">
+    <div class="chips" id="chips"></div>
+    <div class="controls" id="controls"></div>
+    <div class="rec" id="rec"></div>
+  </div>
+
+  <div class="card">
+    <div id="bars"></div>
+    <div id="legend1"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div class="controls" id="loopctl"></div>
+    <div id="loop"></div>
+    <div id="legend2"></div>
+    <div id="stats2"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Сбросьте всё и отметьте только Сочи, потом добавьте Шерегеш. Как меняются карточки и подписи «потому что»?<br>
+      2. Двигайте «Долю популярного» от 0 до 100%. Когда список становится одинаковым для всех и что при этом происходит с попаданием?<br>
+      3. На нижнем графике сделайте новинки вдвое лучше обычных, потом вдвое хуже. Когда полка новинок окупается?
+    </div>
+    <p class="note" style="margin-top:10px">Клиенты придуманы: у каждого своя смесь вкусов, у каждого места — популярность и профиль. Попадание считается на 1 500 других клиентах: угадали ли пять карточек их следующую поездку. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "К9", lesson: "course/tracks/tabular/lesson-k9.md" });
+
+  const THEMES = [
+    ["море", ["Сочи", "Анталья", "Калининград", "Анапа", "Дубай", "Пхукет", "Бодрум", "Гоа"]],
+    ["горы", ["Красная Поляна", "Горно-Алтайск", "Архыз", "Шерегеш", "Алматы", "Байкальск", "Кировск"]],
+    ["города", ["Москва", "Санкт-Петербург", "Казань", "Стамбул", "Ереван", "Минск", "Баку", "Пекин"]],
+    ["история", ["Ярославль", "Великий Новгород", "Суздаль", "Каир", "Самарканд", "Псков", "Выборг"]],
+  ];
+  const NAMES = [], TH = [], FAME = [];
+  THEMES.forEach((t, k) => t[1].forEach((n, i) => { NAMES.push(n); TH.push(k); FAME.push(1.2 - (2.2 * i) / (t[1].length - 1)); }));
+  const M = NAMES.length, TOP = 5;
+
+  // ---------- мир: клиенты со скрытыми вкусами ----------
+  const r = UI.rng(20);
+  const gamma = (a) => { let s = 0; for (let i = 0; i < 1; i++) s += Math.pow(-Math.log(1 - r.uniform()), 1 / a); return s; };   // разреженные веса
+  function client() {
+    let w = [0, 1, 2, 3].map(() => gamma(0.5)); const S = UI.sum(w); w = w.map((v) => v / S);
+    const key = NAMES.map((_, j) => FAME[j] + 4 * (0.8 * w[TH[j]] + 0.05) - Math.log(-Math.log(1 - r.uniform())));
+    const ord = key.map((v, j) => [v, j]).sort((a, b) => b[0] - a[0]).map((p) => p[1]);
+    const n = Math.min(12, 1 + r.poisson(3.5));
+    return { was: ord.slice(0, n), next: ord[n] };
+  }
+  const train = [], test = [];
+  for (let i = 0; i < 3000; i++) train.push(client());
+  for (let i = 0; i < 1500; i++) test.push(client());
+  const pop = new Float64Array(M), co = Array.from({ length: M }, () => new Float64Array(M));
+  train.forEach((c) => c.was.forEach((a) => { pop[a]++; c.was.forEach((b) => { if (a !== b) co[a][b]++; }); }));
+  const sim = co.map((row, a) => row.map((v, b) => v / (Math.sqrt(pop[a] * pop[b]) + 20)));
+  const popMax = Math.max.apply(null, pop);
+
+  function points(was, share) {
+    const s = new Float64Array(M);
+    was.forEach((a) => { for (let j = 0; j < M; j++) s[j] += sim[a][j]; });
+    const mx = Math.max.apply(null, s) || 1;
+    return Array.from(s, (v, j) => (1 - share) * (v / mx) + share * (pop[j] / popMax));
+  }
+  const best = (p, was) => p.map((v, j) => [v, j]).filter((q) => !was.includes(q[1])).sort((a, b) => b[0] - a[0]).slice(0, TOP).map((q) => q[1]);
+  const SH = [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1];
+  const HIT = SH.map((s) => { let h = 0; test.forEach((c) => { if (best(points(c.was, s), c.was).includes(c.next)) h++; }); return h / test.length; });
+  const VAR = SH.map((s) => { const u = new Set(); test.slice(0, 400).forEach((c) => best(points(c.was, s), c.was).forEach((j) => u.add(j))); return u.size; });
+
+  const state = { was: [0, 9], share: 0.1, good: 1, shelf: true };
+
+  // ---------- верх: история и карточки ----------
+  const chips = UI.$("#chips"), btn = [];
+  let j0 = 0;
+  THEMES.forEach((t) => {
+    chips.appendChild(UI.el("div", { class: "t", text: t[0] }));
+    t[1].forEach((n) => { const j = j0++; const b = UI.button(chips, { label: n, onClick: () => { const i = state.was.indexOf(j); if (i < 0) state.was.push(j); else state.was.splice(i, 1); draw(); } }); btn.push(b); });
+  });
+  const ctl = UI.$("#controls");
+  UI.slider(ctl, { label: "Доля популярного в балле", min: 0, max: 10, step: 1, value: 1, format: (i) => i * 10 + "%", onInput: (i) => { state.share = i / 10; draw(); } });
+  UI.button(ctl, { label: "Сбросить историю", onClick: () => { state.was = []; draw(); } });
+
+  const bars = UI.chart(UI.$("#bars"), { height: 260, title: "Попадание следующей поездки в пять карточек", x: { domain: [-6, 106], label: "доля популярного в балле", ticks: [0, 20, 40, 60, 80, 100], format: (v) => v + "%" }, y: { domain: [0, 0.6], label: "попадание", format: (v) => UI.pct(v, 0) } });
+  UI.legend(UI.$("#legend1"), [{ label: "1 500 проверочных клиентов", color: "var(--context)", kind: "area" }, { label: "ваша настройка", color: "var(--series-1)", kind: "area" }]);
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "hit", label: "Попадание" },
+    { key: "pop", label: "Попадание у популярного" },
+    { key: "div", label: "Разных мест в 400 списках" },
+  ]);
+
+  function draw() {
+    btn.forEach((b, j) => { const on = state.was.includes(j); b.className = on ? "primary" : ""; b.setAttribute("aria-pressed", on); });
+    const p = points(state.was, state.was.length ? state.share : 1), list = best(p, state.was), box = UI.$("#rec");
+    box.innerHTML = "";
+    if (!list.length) box.appendChild(UI.el("div", {}, [UI.el("div", { class: "p", text: "Клиент был везде" })]));
+    list.forEach((j, k) => {
+      let why = "популярно у всех";
+      if (state.was.length) {
+        const a = state.was.slice().sort((x, y) => sim[y][j] - sim[x][j])[0], mx = Math.max.apply(null, Array.from({ length: M }, (_, q) => UI.sum(state.was.map((w) => sim[w][q])))) || 1;
+        if ((1 - state.share) * (sim[a][j] / mx) > state.share * (pop[j] / popMax)) why = "потому что были: " + NAMES[a];
+      }
+      box.appendChild(UI.el("div", {}, [UI.el("div", { class: "n", text: "место " + (k + 1) }), UI.el("div", { class: "p", text: NAMES[j] }), UI.el("div", { class: "w", text: why })]));
+    });
+    const i = Math.round(state.share * 10);
+    bars.clear();
+    bars.bars(SH.map((s, q) => [s * 100, HIT[q], q === i ? "--series-1" : "--context"]), { width: 8 });
+    bars.hover((x) => { const q = Math.max(0, Math.min(10, Math.round(x / 10))); return { x: q * 10, html: "<b>" + q * 10 + "% популярного</b><br>попадание " + UI.pct(HIT[q], 1) + "<br>разных мест " + VAR[q] }; });
+    stats.set("hit", UI.pct(HIT[i], 1)); stats.set("pop", UI.pct(HIT[10], 1)); stats.set("div", VAR[i] + " из " + M);
+  }
+
+  // ---------- низ: полка новинок ----------
+  const LOOK = [1, 0.62, 0.42, 0.31, 0.24], WEEKS = 60;
+  const lc = UI.$("#loopctl");
+  UI.slider(lc, { label: "Новинки против обычных мест", min: 0, max: 6, step: 1, value: 3, format: (i) => ["в 4 раза хуже", "вдвое хуже", "хуже в 1,4 раза", "такие же", "лучше в 1,4 раза", "вдвое лучше", "в 4 раза лучше"][i], onInput: (i) => { state.good = Math.pow(2, (i - 3) / (i === 0 || i === 6 ? 1.5 : 2)); loop(); } });
+  UI.slider(lc, { label: "Новое место раз в", min: 4, max: 12, step: 2, value: 4, format: (v) => v + " нед.", onInput: (v) => { state.every = v; loop(); } });
+  const lch = UI.chart(UI.$("#loop"), { height: 300, title: "Клики по списку, который собирают по своим же показам", x: { domain: [0, WEEKS], label: "неделя" }, y: { domain: [0, 40], label: "кликов на 100 показов" } });
+  UI.legend(UI.$("#legend2"), [
+    { label: "по продажам", color: "var(--series-2)", kind: "line" },
+    { label: "полка новинок: четыре недели на пятом месте", color: "var(--series-1)", kind: "line" },
+    { label: "лучший возможный список", color: "var(--truth)", kind: "dash" },
+  ]);
+  const st2 = UI.stats(UI.$("#stats2"), [{ key: "a", label: "Полка минус продажи, за 60 недель" }, { key: "b", label: "То же, последние 10 недель" }, { key: "c", label: "Полка впереди начиная с недели" }]);
+  state.every = 4;
+
+  function loop() {
+    const RUNS = 60, A = new Float64Array(WEEKS), B = new Float64Array(WEEKS), C = new Float64Array(WEEKS);
+    const top5 = (arr) => arr.slice().sort((x, y) => y - x).slice(0, TOP);
+    for (let s = 0; s < RUNS; s++) {
+      const q = UI.rng(900 + s), base = [];
+      for (let i = 0; i < 60; i++) base.push(0.03 * Math.exp(q.normal(0, 0.55)));
+      base.sort((x, y) => y - x);
+      const list = base.slice(0, TOP), a = UI.sum(list.map((v, k) => v * LOOK[k]));      // по продажам: список не меняется
+      let known = base.slice(0, TOP), all = base.slice(), young = null, born = -9;
+      for (let w = 0; w < WEEKS; w++) {
+        if (w % state.every === 0) { if (young !== null) known.push(young); young = q.choice(base) * Math.exp(q.normal(0, 0.3)) * state.good; born = w; all.push(young); }
+        const t = top5(known);
+        if (young !== null && w - born >= 4) { known.push(young); young = null; }
+        const show = young !== null ? t.slice(0, 4).concat([young]) : top5(known);
+        A[w] += (100 * a) / RUNS;
+        B[w] += (100 * UI.sum(show.map((v, k) => v * LOOK[k]))) / RUNS;
+        C[w] += (100 * UI.sum(top5(all).map((v, k) => v * LOOK[k]))) / RUNS;
+      }
+    }
+    const P = (v) => Array.from(v, (y, i) => [i + 1, y]);
+    lch.setY([0, Math.max.apply(null, Array.from(C)) * 1.12]);
+    lch.clear();
+    lch.line(P(C), { color: "var(--truth)", dash: "5 4", width: 1.5 });
+    lch.line(P(A), { color: "--series-2", width: 2.4 });
+    lch.line(P(B), { color: "--series-1", width: 2.4 });
+    lch.hover((x) => { const i = Math.max(0, Math.min(WEEKS - 1, Math.round(x) - 1)); return { x: i + 1, html: "<b>неделя " + (i + 1) + "</b><br>полка: " + UI.num(B[i], 1) + "<br>по продажам: " + UI.num(A[i], 1) + "<br>лучший: " + UI.num(C[i], 1) }; });
+    const D = Array.from(B, (v, i) => v - A[i]);
+    let from = WEEKS; while (from > 0 && D[from - 1] > 0) from--;
+    st2.set("a", UI.signed(UI.mean(D), 1)); st2.set("b", UI.signed(UI.mean(D.slice(-10)), 1)); st2.set("c", from >= WEEKS ? "никогда" : String(from + 1));
+  }
+  draw(); loop();
+})();
+</script>
+</body>
+</html>
