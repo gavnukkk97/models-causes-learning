@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>К10. Доля из ошибающегося разметчика — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>К10. 12 000 ответов модели или 400 ответов людей</h1>
+  <p class="lead">Модель разметила 12 000 обращений: «про возврат» или нет. Она быстрая, но ошибается. Люди прочитали немного, зато верно. Каждая строка — один повтор всей истории.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="reps"></div>
+    <div id="legend1"></div>
+  </div>
+
+  <div class="card">
+    <div id="line"></div>
+    <div id="legend2"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Поставьте размеченных людьми 100, потом 2 000. Какие интервалы сужаются, а какой не меняется и почему?<br>
+      2. Поднимайте долю ложных срабатываний от 0 до 20%. Когда модель перестаёт помогать и «вместе» становится шире, чем «только люди»?<br>
+      3. Двигайте настоящую долю от 2 до 40%. Где модель завышает, а где занижает? Что это значит для графика по неделям?
+    </div>
+    <p class="note" style="margin-top:10px">Поправка: средний ответ модели по неразмеченным плюс средняя разница «человек − модель» по размеченным. Работает, только если размеченные выбраны случайно. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "К10", lesson: "course/tracks/tabular/lesson-k10.md" });
+
+  const N = 12000, REPS = 24, LABS = [50, 100, 200, 400, 700, 1000, 2000];
+  const state = { p: 0.12, sens: 0.94, fp: 0.04, lab: 3, seed: 1 };
+
+  function simulate(p, s, f, n, reps, seed) {
+    const r = UI.rng(100 + seed), out = [];
+    for (let k = 0; k < reps; k++) {
+      const yes = r.binomial(n, p), hit = r.binomial(yes, s), wrong = r.binomial(n - yes, f);      // размеченные люди: всего «да», из них модель нашла, лишние
+      const rest = N - n, a = r.binomial(rest, p * s + (1 - p) * f) / rest;                          // ответы модели на неразмеченных
+      const hand = yes / n, d = (yes - hit - wrong) / n, vd = (yes - hit + wrong) / n - d * d;
+      const all = (a * rest + hit + wrong) / N;
+      out.push({
+        naive: [all, Math.sqrt((all * (1 - all)) / N)],
+        hand: [hand, Math.sqrt((hand * (1 - hand)) / (n - 1))],
+        both: [a + d, Math.sqrt((a * (1 - a)) / rest + vd / (n - 1))],
+      });
+    }
+    return out;
+  }
+
+  const ctl = UI.$("#controls");
+  UI.slider(ctl, { label: "Настоящая доля", min: 2, max: 40, step: 1, value: 12, format: (v) => v + "%", onInput: (v) => { state.p = v / 100; draw(); } });
+  UI.slider(ctl, { label: "Модель находит из настоящих", min: 50, max: 100, step: 1, value: 94, format: (v) => v + "%", onInput: (v) => { state.sens = v / 100; draw(); } });
+  UI.slider(ctl, { label: "Ложных среди остальных", min: 0, max: 20, step: 1, value: 4, format: (v) => v + "%", onInput: (v) => { state.fp = v / 100; draw(); } });
+  UI.slider(ctl, { label: "Размечено людьми", min: 0, max: LABS.length - 1, step: 1, value: 3, format: (i) => UI.num(LABS[i], 0), onInput: (i) => { state.lab = i; draw(); } });
+  UI.button(ctl, { label: "Повторить", primary: true, onClick: () => { state.seed++; draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "bias", label: "Модель ошибается в доле на" },
+    { key: "hand", label: "Только люди, ±" },
+    { key: "both", label: "Вместе, ±" },
+    { key: "worth", label: "Каждая ручная разметка стоит за" },
+  ]);
+  const reps = UI.chart(UI.$("#reps"), { height: 460, title: "Оценка доли с 95% интервалом, 24 повтора", margin: { l: 30, r: 14 }, x: { domain: [0, 0.3], label: "доля обращений о возврате", format: (v) => UI.pct(v, 0) }, y: { domain: [0, 3 * REPS + 8], hide: true, label: "повторы" } });
+  UI.legend(UI.$("#legend1"), [
+    { label: "верим модели", color: "var(--series-2)", kind: "line" },
+    { label: "только люди", color: "var(--series-3)", kind: "line" },
+    { label: "вместе", color: "var(--series-1)", kind: "line" },
+    { label: "настоящая доля", color: "var(--truth)", kind: "dash" },
+  ]);
+  const line = UI.chart(UI.$("#line"), { height: 290, title: "Что покажет модель при разной настоящей доле", x: { domain: [0, 0.4], label: "настоящая доля", format: (v) => UI.pct(v, 0) }, y: { domain: [0, 0.45], label: "доля по модели", format: (v) => UI.pct(v, 0) } });
+  UI.legend(UI.$("#legend2"), [
+    { label: "ответ модели", color: "var(--series-2)", kind: "line" },
+    { label: "если бы модель не ошибалась", color: "var(--truth)", kind: "dash" },
+  ]);
+
+  function draw() {
+    const { p, sens, fp } = state, n = LABS[state.lab], T = simulate(p, sens, fp, n, REPS, state.seed);
+    const raw = p * sens + (1 - p) * fp;
+    const vd = p * (1 - sens) + (1 - p) * fp - (p - raw) * (p - raw);
+    const seHand = Math.sqrt((p * (1 - p)) / n), seBoth = Math.sqrt((raw * (1 - raw)) / (N - n) + vd / n);
+    const lo = Math.max(0, Math.min(p, raw) - 4.2 * seHand), hi = Math.max(p, raw) + 4.2 * seHand;
+    reps.setX([lo, hi]);
+    reps.clear();
+    [["naive", "--series-2", 2 * REPS + 7], ["hand", "--series-3", REPS + 3.5], ["both", "--series-1", 0]].forEach((g) => T.forEach((t, i) => {
+      const e = t[g[0]], y = g[2] + i + 0.8, a = Math.max(lo, e[0] - 1.96 * e[1]), b = Math.min(hi, e[0] + 1.96 * e[1]);
+      reps.line([[a, y], [b, y]], { color: g[1], width: 2.2, opacity: Math.abs(e[0] - p) <= 1.96 * e[1] ? 0.5 : 1 });
+      reps.points([[Math.min(hi, Math.max(lo, e[0])), y]], { color: g[1], r: 2.8, ring: 0.8 });
+    }));
+    reps.vline(p, { color: "var(--truth)" });
+    line.clear();
+    line.line([[0, 0], [0.4, 0.4]], { color: "var(--truth)", dash: "5 4", width: 1.5 });
+    line.line([[0, fp], [0.4, 0.4 * sens + 0.6 * fp]], { color: "--series-2", width: 2.4 });
+    line.points([[p, raw]], { color: "--series-2", r: 6 });
+    line.hover((x) => { const q = Math.max(0, Math.min(0.4, x)), m = q * sens + (1 - q) * fp; return { x: q, html: "настоящая " + UI.pct(q, 1) + "<br>по модели " + UI.pct(m, 1) }; });
+    stats.set("bias", UI.signed(100 * (raw - p), 1, " п. п."));
+    stats.set("hand", UI.num(196 * seHand, 1) + " п. п.");
+    stats.set("both", UI.num(196 * seBoth, 1) + " п. п.");
+    const w = (seHand / seBoth) * (seHand / seBoth);
+    stats.set("worth", UI.num(w, 1) + (w < 1 ? " — модель мешает" : ""));
+  }
+  draw();
+})();
+</script>
+</body>
+</html>
