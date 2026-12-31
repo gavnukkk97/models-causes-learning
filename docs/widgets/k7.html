@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>К7. Насколько верить цифре качества — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+</head>
+<body>
+<div class="page">
+  <h1>К7. Сорок экзаменов одной модели</h1>
+  <p class="lead">Модель одна и та же, меняются только тестовые брони. Каждая строка — отдельный тест: точка — ROC AUC, который вы увидели бы в отчёте, отрезок — его 95% интервал.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <div id="tests"></div>
+    <div id="legend1"></div>
+  </div>
+
+  <div class="card">
+    <div class="controls" id="many"></div>
+    <div id="best"></div>
+    <div id="legend2"></div>
+    <div id="stats2"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Поставьте 300 броней и несколько раз нажмите «Новые тесты». Какую цифру вы могли бы увидеть в отчёте в лучший и в худший день? Сколько интервалов промахнулось?<br>
+      2. Оставьте 3 000 броней и уменьшайте долю отмен до 1%. Почему интервалы снова стали широкими, хотя строк столько же?<br>
+      3. Сравните лучший из 50 равных вариантов на 300 и на 3 000 броней. На сколько завышена его цифра и что с ней будет на новых данных?
+    </div>
+    <p class="note" style="margin-top:10px">Баллы отменённых и неотменённых броней — два нормальных распределения, сдвинутых так, чтобы ROC AUC был заданным. Интервал считается по методу ДеЛонга — для ROC AUC он почти совпадает с бутстрепом. На нижнем графике варианты похожи друг на друга: половина ошибки оценки у них общая. Данные синтетические.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "К7", lesson: "course/tracks/tabular/lesson-k7.md" });
+
+  const SIZES = [100, 200, 300, 500, 1000, 2000, 3000, 5000], SHARES = [0.01, 0.02, 0.05, 0.1, 0.22, 0.35, 0.5], TESTS = 40;
+  const state = { n: 4, share: 4, auc: 0.8, seed: 1, k: 50 };
+
+  // Φ^{-1} делением пополам: сдвиг баллов для нужного ROC AUC
+  function shift(auc) { let a = 0, b = 6; for (let i = 0; i < 50; i++) { const m = (a + b) / 2; if (UI.normalCdf(m / Math.SQRT2) < auc) a = m; else b = m; } return (a + b) / 2; }
+
+  // ROC AUC и его стандартная ошибка по ДеЛонгу
+  function delong(pos, neg) {
+    pos.sort(); neg.sort();
+    const m = pos.length, n = neg.length;
+    let j = 0, sum = 0, sq = 0;
+    for (let i = 0; i < m; i++) { while (j < n && neg[j] < pos[i]) j++; const v = j / n; sum += v; sq += v * v; }
+    const auc = sum / m, vp = m > 1 ? (sq - m * auc * auc) / (m - 1) : 0;
+    let i = 0, s2 = 0;
+    for (let q = 0; q < n; q++) { while (i < m && pos[i] <= neg[q]) i++; const v = (m - i) / m; s2 += v * v; }
+    const vn = n > 1 ? (s2 - n * auc * auc) / (n - 1) : 0;
+    return { auc, se: Math.sqrt(Math.max(0, vp) / m + Math.max(0, vn) / n) };
+  }
+
+  function simulate() {
+    const n = SIZES[state.n], share = SHARES[state.share], d = shift(state.auc), r = UI.rng(1000 * state.seed + 7);
+    const g = () => r.normal(0, 1);
+    const out = [];
+    for (let t = 0; t < TESTS; t++) {
+      const m = Math.max(2, r.binomial(n, share));      // отмен в тесте
+      const pos = new Float64Array(m), neg = new Float64Array(Math.max(2, n - m));
+      for (let i = 0; i < pos.length; i++) pos[i] = d + g();
+      for (let i = 0; i < neg.length; i++) neg[i] = g();
+      const e = delong(pos, neg);
+      out.push({ auc: e.auc, lo: Math.max(0, e.auc - 1.96 * e.se), hi: Math.min(1, e.auc + 1.96 * e.se), se: e.se, m });
+    }
+    return out;
+  }
+
+  // Ожидаемый максимум k независимых N(0, 1) — численно
+  function emax(k) {
+    let s = 0;
+    const h = 0.02;
+    for (let x = -5; x < 6; x += h) { const F = UI.normalCdf(x); s += x * k * Math.pow(F, k - 1) * UI.normalPdf(x) * h; }
+    return k === 1 ? 0 : s;
+  }
+  const KS = [1, 2, 3, 5, 8, 12, 20, 30, 50, 75, 100], EM = KS.map(emax);
+
+  // ---------- элементы управления ----------
+  const ctl = UI.$("#controls");
+  UI.slider(ctl, { label: "Броней в тесте", min: 0, max: SIZES.length - 1, step: 1, value: state.n, format: (i) => UI.num(SIZES[i], 0), onInput: (v) => { state.n = v; draw(); } });
+  UI.slider(ctl, { label: "Доля отмен", min: 0, max: SHARES.length - 1, step: 1, value: state.share, format: (i) => UI.pct(SHARES[i], 0), onInput: (v) => { state.share = v; draw(); } });
+  UI.slider(ctl, { label: "Настоящий ROC AUC", min: 0.6, max: 0.95, step: 0.01, value: state.auc, onInput: (v) => { state.auc = v; draw(); } });
+  UI.button(ctl, { label: "Новые тесты", primary: true, onClick: () => { state.seed++; draw(); } });
+  UI.slider(UI.$("#many"), { label: "Сколько одинаково хороших вариантов сравнили", min: 0, max: KS.length - 1, step: 1, value: KS.indexOf(state.k), format: (i) => String(KS[i]), onInput: (i) => { state.k = KS[i]; draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "pos", label: "Отмен в одном тесте, примерно" },
+    { key: "half", label: "Интервал в среднем" },
+    { key: "range", label: "Увидели от и до" },
+    { key: "cover", label: "Интервал накрыл истину" },
+  ]);
+  const stats2 = UI.stats(UI.$("#stats2"), [
+    { key: "seen", label: "Цифра победителя на валидации" },
+    { key: "real", label: "Она же на новых бронях" },
+    { key: "bias", label: "Завышение" },
+  ]);
+
+  const chart = UI.chart(UI.$("#tests"), {
+    height: 430, title: "40 тестов одной модели", margin: { l: 34, r: 14 },
+    x: { domain: [0.5, 1], label: "ROC AUC", format: (v) => UI.num(v, 2) }, y: { domain: [0, TESTS + 1], hide: true, label: "тесты" },
+  });
+  UI.legend(UI.$("#legend1"), [
+    { label: "интервал накрыл настоящее качество", color: "var(--series-1)", kind: "line" },
+    { label: "промахнулся", color: "var(--series-2)", kind: "line" },
+    { label: "настоящий ROC AUC", color: "var(--truth)", kind: "dash" },
+  ]);
+  const bc = UI.chart(UI.$("#best"), {
+    height: 270, title: "ROC AUC лучшего из нескольких равных вариантов",
+    x: { domain: [0, 100], label: "из скольких вариантов выбрали" }, y: { domain: [0.75, 0.9], label: "ROC AUC", format: (v) => UI.num(v, 2) },
+  });
+  UI.legend(UI.$("#legend2"), [
+    { label: "видим на валидации того же размера", color: "var(--series-2)", kind: "line" },
+    { label: "получим на новых бронях", color: "var(--truth)", kind: "dash" },
+  ]);
+
+  function draw() {
+    const T = simulate(), a = state.auc;
+    const lo = Math.max(0, Math.min.apply(null, T.map((t) => t.lo)) - 0.01), hi = Math.min(1, Math.max.apply(null, T.map((t) => t.hi)) + 0.01);
+    chart.setX([Math.min(lo, a - 0.08), Math.max(hi, Math.min(1, a + 0.08))]);
+    chart.clear();
+    let ok = 0;
+    T.forEach((t, i) => {
+      const hit = t.lo <= a && a <= t.hi, y = TESTS - i, c = hit ? "--series-1" : "--series-2";
+      ok += hit;
+      chart.line([[t.lo, y], [t.hi, y]], { color: c, width: 2, opacity: hit ? 0.55 : 1 });
+      chart.points([[t.auc, y]], { color: c, r: 3.4, ring: 1 });
+    });
+    chart.vline(a, { color: "var(--truth)" });
+    const se = UI.mean(T.map((t) => t.se)), seen = T.map((t) => t.auc);
+    stats.set("pos", UI.num(SIZES[state.n] * SHARES[state.share], 0));
+    stats.set("half", "±" + UI.num(1.96 * se, 3));
+    stats.set("range", UI.num(Math.min.apply(null, seen), 2) + "–" + UI.num(Math.max.apply(null, seen), 2));
+    stats.set("cover", ok + " из " + TESTS);
+
+    const gain = (i) => Math.min(1, a + se * Math.SQRT1_2 * EM[i]);
+    const ki = KS.indexOf(state.k), top = gain(KS.length - 1);
+    bc.setY([a - Math.max(0.01, (top - a) * 0.25), Math.min(1.02, top + Math.max(0.01, (top - a) * 0.25))]);
+    bc.clear();
+    bc.line(KS.map((k, i) => [k, gain(i)]), { color: "--series-2", width: 2.4 });
+    bc.hline(a, { color: "var(--truth)" });
+    bc.points([[state.k, gain(ki)]], { color: "--series-2", r: 6 });
+    bc.hover((x) => { let i = 0; KS.forEach((k, j) => { if (Math.abs(k - x) < Math.abs(KS[i] - x)) i = j; }); return { x: KS[i], html: "<b>лучший из " + KS[i] + "</b><br>видим: " + UI.num(gain(i), 3) + "<br>на новых: " + UI.num(a, 3) }; });
+    stats2.set("seen", UI.num(gain(ki), 3));
+    stats2.set("real", UI.num(a, 3));
+    stats2.set("bias", "+" + UI.num(gain(ki) - a, 3));
+  }
+  draw();
+})();
+</script>
+</body>
+</html>

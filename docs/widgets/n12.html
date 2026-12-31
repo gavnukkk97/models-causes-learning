@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Н12. Внимание и трансформер — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+<style>
+  .ev { display: grid; gap: 6px; }
+  .erow { display: grid; grid-template-columns: minmax(180px, 230px) 1fr 52px; gap: 10px; align-items: center; font-size: 13.5px; }
+  .erow button { text-align: left; font-size: 13.5px; padding: 4px 9px; width: 100%; }
+  .erow button.on { border-color: var(--series-1); background: var(--accent-soft); }
+  .erow .track { height: 18px; background: var(--surface-0); border-radius: 4px; overflow: hidden; }
+  .erow .track div { height: 100%; border-radius: 4px; min-width: 1px; }
+  .erow .val { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .q { font-size: 14.5px; margin: 0 0 10px; }
+  .act { color: var(--text-secondary); }
+  @media (max-width: 560px) { .erow { grid-template-columns: 172px 1fr 40px; gap: 6px; } .erow button { padding: 4px 7px; font-size: 13px; } }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Н12. Мягкий JOIN по сессии</h1>
+  <p class="lead">Клиент снова открыл город. Чтобы угадать, купит ли он билет, нужно найти, что он делал с этим городом раньше. Внимание сравнивает запрос с каждым событием и усредняет действия с весами.</p>
+
+  <div class="card">
+    <div class="controls" id="controls"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <p class="q" id="question"></p>
+    <div class="ev" id="events"></div>
+    <div id="legend" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card">
+    <div id="curve"></div>
+    <div id="legend2"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Поставьте резкость 0: все веса равны, прогноз — среднее по сессии. Увеличивайте её. При какой резкости прогноз почти совпал с правильным?<br>
+      2. Включите «города повторяются», вес новизны оставьте нулевым и поставьте резкость 10. Почему прогноз всё равно не тот? Добавьте вес новизны.<br>
+      3. Поставьте большой вес новизны при малой резкости. На что теперь смотрит модель и чем это плохо?
+    </div>
+    <p class="note" style="margin-top:10px">Сходство события = резкость, если город тот же, плюс вес новизны × номер события; веса — softmax от сходств. В обученной сети обе настройки модель находит сама, внутри матриц Q и K. Вероятности покупки по действиям: в избранное — 85%, смотрел — 25%, закрыл — 5%. Данные синтетические. Нажмите на событие, чтобы клиент снова открыл этот город.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "Н12", lesson: "course/tracks/nn/lesson-n12.md" });
+  const CITIES = ["Сочи", "Казань", "Стамбул", "Ереван", "Дубай", "Тбилиси", "Алматы", "Самара"];
+  const ACTS = ["смотрел", "в избранное", "закрыл"], BUY = [0.25, 0.85, 0.05], N = 8;
+  const state = { sharp: 3, recent: 0, repeat: false, seed: 1, city: 0, session: [] };
+
+  function newSession() {
+    const g = UI.rng(100 + state.seed), r = () => g.uniform(), pool = CITIES.map((_, i) => i);
+    for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
+    state.session = [];
+    for (let i = 0; i < N; i++) state.session.push({ city: state.repeat ? pool[Math.floor(r() * 3)] : pool[i], act: Math.floor(r() * 3) });
+    // спрашиваем про город с содержательной историей: при повторах — где действия различались
+    let pick = 1 + Math.floor(r() * 5);
+    const liked = state.session.findIndex((e, i) => i > 0 && e.act === 1);
+    if (state.seed % 2 && liked > 0) pick = liked;
+    if (state.repeat) {
+      for (let i = 0; i < N; i++) { const c = state.session[i].city, same = state.session.filter((e) => e.city === c); if (same.length > 1 && same[0].act !== same[same.length - 1].act) { pick = i; break; } }
+    }
+    state.city = state.session[pick].city;
+  }
+  function weights(sharp) {
+    const s = state.session.map((e, i) => (e.city === state.city ? sharp : 0) + state.recent * i), top = Math.max.apply(null, s);
+    return UI.normalize(s.map((v) => Math.exp(v - top)));
+  }
+  const predict = (w) => UI.sum(w.map((v, i) => v * BUY[state.session[i].act]));
+  const lastSame = () => { let j = -1; state.session.forEach((e, i) => { if (e.city === state.city) j = i; }); return j; };
+
+  const ctl = UI.$("#controls");
+  UI.slider(ctl, { label: "Резкость: важен тот же город", min: 0, max: 10, step: 0.5, value: state.sharp, format: (v) => UI.num(v, 1), onInput: (v) => { state.sharp = v; draw(); } });
+  UI.slider(ctl, { label: "Вес новизны: важны поздние события", min: 0, max: 3, step: 0.1, value: state.recent, format: (v) => UI.num(v, 1), onInput: (v) => { state.recent = v; draw(); } });
+  UI.check(ctl, { label: "Города повторяются", checked: false, onChange: (v) => { state.repeat = v; newSession(); draw(); } });
+  UI.button(ctl, { label: "Новая сессия", primary: true, onClick: () => { state.seed++; newSession(); draw(); } });
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "pred", label: "Прогноз: купит" },
+    { key: "true", label: "Правильный ответ" },
+    { key: "hit", label: "Вес нужного события" },
+    { key: "mean", label: "Без внимания (среднее)" },
+  ]);
+  UI.legend(UI.$("#legend"), [
+    { label: "нужное событие", color: "var(--series-1)", kind: "dot" },
+    { label: "остальные", color: "var(--context)", kind: "dot" },
+  ]);
+  const chart = UI.chart(UI.$("#curve"), {
+    height: 260, title: "Прогноз при разной резкости",
+    x: { domain: [0, 10], label: "резкость" }, y: { domain: [0, 1], label: "вероятность покупки", format: (v) => UI.pct(v, 0) },
+  });
+  UI.legend(UI.$("#legend2"), [
+    { label: "прогноз внимания", color: "var(--series-1)", kind: "line" },
+    { label: "правильный ответ", color: "var(--truth)", kind: "dash" },
+  ]);
+
+  function draw() {
+    const w = weights(state.sharp), j = lastSame(), right = BUY[state.session[j].act], p = predict(w);
+    stats.set("pred", UI.pct(p, 0));
+    stats.set("true", UI.pct(right, 0));
+    stats.set("hit", UI.num(w[j], 2));
+    stats.set("mean", UI.pct(UI.mean(state.session.map((e) => BUY[e.act])), 0));
+    UI.$("#question").innerHTML = "Девятое событие: клиент снова открыл <b>" + CITIES[state.city] + "</b>. Запрос: «что было с этим городом?»";
+    const box = UI.$("#events"), focus = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.i : null;
+    box.innerHTML = "";
+    state.session.forEach((e, i) => {
+      const b = UI.el("button", { type: "button", class: e.city === state.city ? "on" : "", "data-i": i, onclick: () => { state.city = e.city; draw(); } }, [i + 1 + ". " + CITIES[e.city] + " ", UI.el("span", { class: "act", text: ACTS[e.act] })]);
+      const bar = UI.el("div");
+      bar.style.width = 100 * w[i] + "%";
+      bar.style.background = i === j ? "var(--series-1)" : "var(--context)";
+      box.appendChild(UI.el("div", { class: "erow" }, [b, UI.el("div", { class: "track" }, [bar]), UI.el("div", { class: "val", text: UI.num(w[i], 2) })]));
+      if (focus === String(i)) b.focus();
+    });
+    const curve = UI.linspace(0, 10, 61).map((s) => [s, predict(weights(s))]);
+    chart.clear();
+    chart.line(curve, { color: "--series-1", width: 2.4 });
+    chart.hline(right, { color: "var(--truth)" });
+    chart.points([[state.sharp, p]], { color: "--series-1", r: 6 });
+    chart.hover((x) => { const s = Math.max(0, Math.min(10, Math.round(x * 2) / 2)), v = weights(s); return { x: s, html: "<b>резкость " + UI.num(s, 1) + "</b><br>прогноз: " + UI.pct(predict(v), 0) + "<br>вес нужного события: " + UI.num(v[j], 2) }; });
+  }
+  newSession();
+  draw();
+})();
+</script>
+</body>
+</html>

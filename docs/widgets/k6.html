@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>К6. Почему модель так решила — живой виджет</title>
+<link rel="stylesheet" href="../assets/ui.css">
+<style>
+  .fall { display: grid; gap: 7px; margin-top: 4px; }
+  .frow { display: grid; grid-template-columns: minmax(130px, 210px) 1fr 64px; gap: 10px; align-items: center; font-size: 13.5px; }
+  .frow .val { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .frow .sub { color: var(--text-secondary); font-size: 12px; }
+  .track { position: relative; height: 24px; background: var(--surface-0); border-radius: 4px; }
+  .track .bar { position: absolute; top: 3px; bottom: 3px; border-radius: 3px; min-width: 2px; }
+  .track .base { position: absolute; top: -4px; bottom: -4px; width: 0; border-left: 1.5px dashed var(--truth); }
+  .scale { display: grid; grid-template-columns: minmax(130px, 210px) 1fr 64px; gap: 10px; font-size: 12px; color: var(--text-secondary); margin-top: 6px; }
+  .scale div:nth-child(2) { display: flex; justify-content: space-between; }
+  h2.t { font-size: 14.5px; margin: 0 0 10px; font-weight: 650; }
+  @media (max-width: 560px) {
+    .frow { grid-template-columns: 1fr 56px; gap: 3px 8px; }
+    .frow .name { grid-column: 1 / 3; }
+    .scale { grid-template-columns: 1fr 56px; }
+    .scale div:first-child { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>К6. Кто сколько вложил</h1>
+  <p class="lead">Модель обещает отмену брони с некоторой вероятностью. Насколько каждый признак сдвинул прогноз по сравнению со средней бронью? Соберите бронь и разложите прогноз на вклады.</p>
+
+  <div class="card">
+    <div class="controls" id="booking"></div>
+    <div class="controls" id="mode"></div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="card">
+    <h2 class="t" id="title"></h2>
+    <div class="fall" id="fall"></div>
+    <div class="scale"><div></div><div><span>0%</span><span>25%</span><span>50%</span><span>75%</span><span>100%</span></div><div></div></div>
+    <div id="legend" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card explain">
+    <div class="try">
+      <b>Что попробовать</b>
+      1. Поставьте глубину 60 дней и бесплатную отмену, включите «один порядок» и несколько раз нажмите «Другой порядок». Как меняются вклады? Какие остались на месте?<br>
+      2. Вернитесь к среднему по всем порядкам и выключите бесплатную отмену. Что стало со вкладом глубины, хотя сама глубина не изменилась?<br>
+      3. Добавьте близнеца глубины. Как разделился вклад и что будет, если объединить близнецов в одного игрока?
+    </div>
+    <p class="note" style="margin-top:10px">Модель здесь — формула риска, похожая на бустинг из урока. Закрытый признак заменяется значениями из 200 случайных броней (фон), прогнозы усредняются. Значения Шепли посчитаны точно, перебором всех наборов признаков. Данные синтетические. Вклады описывают модель и не говорят, что будет, если признак изменить.</p>
+  </div>
+</div>
+
+<script src="../assets/ui.js"></script>
+<script>
+(function () {
+  UI.header({ code: "К6", lesson: "course/tracks/tabular/lesson-k6.md" });
+
+  // ---------- модель ----------
+  // Бронь: lead, twin (почти копия глубины), free, meta, share (доля прошлых отмен; -1 — новый клиент), price
+  const far = (d) => UI.logistic((d - 30) / 5);
+  function risk(b, useTwin) {
+    const f = useTwin ? (far(b.lead) + far(b.twin)) / 2 : far(b.lead);
+    return UI.logistic(-2.9 + b.free * (0.3 + 2.3 * f) + (b.meta && b.share < 0 ? 1.1 : 0) + 2.6 * Math.max(b.share, 0) + 0.5 * Math.log(b.price / 6500) + (b.price > 12000 ? 0.7 : 0));
+  }
+  const G = UI.rng(11), BG = [], r = () => G.uniform(), gauss = () => G.normal(0, 1);
+  for (let i = 0; i < 200; i++) {
+    const lead = Math.min(240, Math.max(1, Math.exp(Math.log(24) + gauss()))), old = r() < 0.5;
+    BG.push({ lead, twin: lead, free: r() < 0.6 ? 1 : 0, meta: r() < 0.3 ? 1 : 0, share: old ? (r() < 0.45 ? 0 : 0.5 * r()) : -1, price: Math.exp(Math.log(6500) + 0.5 * gauss()) });
+  }
+
+  const state = { lead: 60, free: 1, meta: 1, hist: "new", price: 6500, single: false, twin: false, merge: false, order: [0, 1, 2, 3, 4, 5] };
+  const SHARE = { "new": -1, zero: 0, half: 0.5, most: 0.75 };
+  const HIST = { "new": "новый клиент", zero: "отмен не было", half: "отменил половину", most: "отменил 3 из 4" };
+
+  function players() {
+    const p = [
+      { name: "глубина брони", text: () => state.lead + " дн.", keys: state.twin && !state.merge ? ["lead"] : ["lead", "twin"] },
+      { name: "бесплатная отмена", text: () => (state.free ? "есть" : "нет"), keys: ["free"] },
+      { name: "канал", text: () => (state.meta ? "метапоиск" : "прямой"), keys: ["meta"] },
+      { name: "история клиента", text: () => HIST[state.hist], keys: ["share"] },
+      { name: "цена за ночь", text: () => UI.rub(state.price), keys: ["price"] },
+    ];
+    if (state.twin && state.merge) p[0].name = "глубина и близнец";
+    if (state.twin && !state.merge) p.push({ name: "близнец глубины", text: () => state.lead + " дн.", keys: ["twin"] });
+    return p;
+  }
+
+  function values(P) {
+    const x = { lead: state.lead, twin: state.lead, free: state.free, meta: state.meta, share: SHARE[state.hist], price: state.price };
+    const m = P.length, v = new Float64Array(1 << m);
+    for (let s = 0; s < 1 << m; s++) {
+      let sum = 0;
+      const open = [];
+      for (let i = 0; i < m; i++) if (s >> i & 1) P[i].keys.forEach((k) => open.push(k));
+      for (const b of BG) { const e = Object.assign({}, b); for (const k of open) e[k] = x[k]; sum += risk(e, state.twin); }
+      v[s] = sum / BG.length;
+    }
+    return v;
+  }
+  const fact = (n) => (n < 2 ? 1 : n * fact(n - 1));
+  function shapley(v, m) {
+    const phi = new Array(m).fill(0);
+    for (let i = 0; i < m; i++) for (let s = 0; s < 1 << m; s++) if (!(s >> i & 1)) {
+      let k = 0;
+      for (let j = 0; j < m; j++) k += s >> j & 1;
+      phi[i] += fact(k) * fact(m - k - 1) / fact(m) * (v[s | 1 << i] - v[s]);
+    }
+    return phi;
+  }
+
+  // ---------- элементы управления ----------
+  const bk = UI.$("#booking"), md = UI.$("#mode");
+  UI.slider(bk, { label: "Глубина брони, дней", min: 1, max: 120, step: 1, value: state.lead, onInput: (v) => { state.lead = v; draw(); } });
+  UI.slider(bk, { label: "Цена за ночь", min: 2000, max: 20000, step: 500, value: state.price, format: UI.rub, onInput: (v) => { state.price = v; draw(); } });
+  UI.select(bk, { label: "История клиента", value: state.hist, options: Object.keys(HIST).map((k) => ({ value: k, label: HIST[k] })), onChange: (v) => { state.hist = v; draw(); } });
+  UI.select(bk, { label: "Канал", value: "1", options: [{ value: "1", label: "метапоиск" }, { value: "0", label: "прямой" }], onChange: (v) => { state.meta = Number(v); draw(); } });
+  UI.check(bk, { label: "Бесплатная отмена", checked: true, onChange: (v) => { state.free = v ? 1 : 0; draw(); } });
+  UI.select(md, { label: "Как считать вклады", value: "all", options: [{ value: "all", label: "все порядки (Шепли)" }, { value: "one", label: "один порядок" }], onChange: (v) => { state.single = v === "one"; draw(); } });
+  const orderRng = UI.rng(5);
+  const other = UI.button(md, { label: "Другой порядок", onClick: () => {
+    const before = state.order.join();
+    do { for (let i = 5; i > 0; i--) { const j = Math.floor(orderRng.uniform() * (i + 1)); [state.order[i], state.order[j]] = [state.order[j], state.order[i]]; } } while (state.order.join() === before);
+    draw();
+  } });
+  UI.check(md, { label: "Добавить близнеца глубины", checked: false, onChange: (v) => { state.twin = v; draw(); } });
+  const merge = UI.check(md, { label: "Объединить близнецов", checked: false, onChange: (v) => { state.merge = v; draw(); } });
+
+  const stats = UI.stats(UI.$("#stats"), [
+    { key: "base", label: "Средний прогноз (фон)" },
+    { key: "pred", label: "Прогноз этой брони" },
+    { key: "sum", label: "Сумма вкладов" },
+    { key: "top", label: "Главная причина" },
+  ]);
+  UI.legend(UI.$("#legend"), [
+    { label: "повышает прогноз", color: "var(--series-2)", kind: "dot" },
+    { label: "понижает прогноз", color: "var(--series-1)", kind: "dot" },
+    { label: "средний прогноз", color: "var(--truth)", kind: "dash" },
+  ]);
+
+  const signed = (v) => UI.signed(100 * v, 1);
+  function draw() {
+    other.disabled = !state.single;
+    other.style.opacity = state.single ? 1 : 0.45;
+    merge.el.style.opacity = state.twin ? 1 : 0.45;
+    merge.el.querySelector("input").disabled = !state.twin;
+    const P = players(), m = P.length, v = values(P), full = v[(1 << m) - 1];
+    let phi, order;
+    if (state.single) {
+      order = state.order.filter((i) => i < m);
+      phi = new Array(m).fill(0);
+      let s = 0;
+      order.forEach((i) => { phi[i] = v[s | 1 << i] - v[s]; s |= 1 << i; });
+    } else {
+      phi = shapley(v, m);
+      order = P.map((_, i) => i).sort((a, b) => Math.abs(phi[b]) - Math.abs(phi[a]));
+    }
+    const best = phi.reduce((a, p, i) => (Math.abs(p) > Math.abs(phi[a]) ? i : a), 0);
+    stats.set("base", UI.pct(v[0], 1));
+    stats.set("pred", UI.pct(full, 1));
+    stats.set("sum", signed(UI.sum(phi)) + " п.п.");
+    stats.set("top", P[best].name);
+    UI.$("#title").textContent = state.single ? "Вклады, если открывать признаки сверху вниз, п.п." : "Вклады в среднем по всем порядкам (" + UI.num(fact(m), 0) + "), п.п.";
+    const box = UI.$("#fall");
+    box.innerHTML = "";
+    let at = v[0];
+    order.forEach((i, n) => {
+      const from = at, to = at + phi[i];
+      at = to;
+      const bar = UI.el("div", { class: "bar" });
+      bar.style.left = 100 * Math.min(from, to) + "%";
+      bar.style.width = 100 * Math.abs(phi[i]) + "%";
+      bar.style.background = phi[i] >= 0 ? "var(--series-2)" : "var(--series-1)";
+      const base = UI.el("div", { class: "base" });
+      base.style.left = 100 * v[0] + "%";
+      const name = UI.el("div", { class: "name" }, [(state.single ? n + 1 + ". " : "") + P[i].name + " ", UI.el("span", { class: "sub", text: P[i].text() })]);
+      box.appendChild(UI.el("div", { class: "frow" }, [name, UI.el("div", { class: "track", title: P[i].name + ": с " + UI.pct(from, 1) + " до " + UI.pct(to, 1) }, [base, bar]), UI.el("div", { class: "val", text: signed(phi[i]) })]));
+    });
+  }
+  draw();
+})();
+</script>
+</body>
+</html>
