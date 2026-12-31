@@ -209,7 +209,12 @@ style.save(fig, IMG / "k9_quality.png")
 # %%
 # что нашли скрытые вкусы: направления на плоскости двух главных осей разложения
 Vc = V - V.mean(0)
-xy = Vc @ np.linalg.svd(Vc, full_matrices=False)[2][:2].T
+size, axis = np.linalg.svd(Vc, full_matrices=False)[1:]
+xy = Vc @ axis[:2].T
+for name, Z in [("две оси рисунка", xy), ("все шесть вкусов", Vc)]:
+    near_ = np.argsort(((Z[:, None] - Z[None]) ** 2).sum(-1) + np.where(np.eye(M) > 0, np.inf, 0), 1)[:, 0]
+    print(f"{name}: ближайший сосед из той же темы у {np.mean(THEME[near_] == THEME):.0%} направлений")
+print(f"две оси дают {(size[:2] ** 2).sum() / (size ** 2).sum():.0%} разброса")
 fig, ax = style.figure(size=(8.6, 5.6))
 for t, (name, c, mark) in enumerate(zip(PLACES, [style.C1, style.C3, style.C2, style.C4], "o^sD")):
     q = THEME == t
@@ -320,7 +325,8 @@ style.save(fig, IMG / "k9_offline.png")
 # - **случайное** — пятое место каждый раз у случайного направления из всего каталога;
 # - **полка новинок** — четыре недели пятое место у новинки, дальше она соревнуется на равных.
 #
-# Во втором и третьем правиле сравниваем не продажи, а долю кликов с поправкой на место (раздел 5).
+# Во втором и третьем правиле список упорядочен не по продажам, а по доле кликов с поправкой на место
+# (раздел 5). У стартовой пятёрки эта доля измерена заранее: неделю её показывали вперемешку.
 
 # %%
 find = logistic(-0.6 + (W["fame"] - W["fame"].mean()) / W["fame"].std())        # вероятность найти направление самому, без карточки
@@ -337,6 +343,8 @@ def loop(rule, seed):
     sales = [own(-1) for _ in range(8)]                                          # восемь недель до запуска списка
     shows, got, value, best = np.zeros(M + N_NEW), np.zeros(M + N_NEW), [], []
     top = np.argsort(-np.sum(sales, 0), kind="stable")[:TOP]
+    shows[top] = VIEWS * LOOK.mean()
+    got[top] = r.binomial(int(VIEWS * LOOK.mean()), appeal[top])
     for week in range(WEEKS):
         live = np.where(BORN <= week)[0]
         rate = np.where((BORN <= week) & (shows >= 300), got / np.maximum(shows, 1), -1)   # доля кликов на одно внимание
@@ -394,7 +402,7 @@ style.save(fig, IMG / "k9_loop.png")
 # популярнее. Прирост от показа = интерес × вероятность, что сам не нашёл бы.
 
 # %%
-gain = like * (1 - find)
+gain = like * (1 - find)                                                         # здесь интерес известен: мир синтетический
 print(f"находят сами: {NAMES[int(np.argmax(find))]} {find.max():.2f}, {NAMES[int(np.argmin(find))]} {find.min():.2f}")
 for name, p in [("популярное", POINTS["популярное"]), ("самый вероятный интерес", like), ("самый большой прирост", gain)]:
     q = lists(p, seen)

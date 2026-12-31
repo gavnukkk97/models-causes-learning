@@ -31,7 +31,7 @@
       <b>Что попробовать</b>
       1. Поставьте размеченных людьми 100, потом 2 000. Какие интервалы сужаются, а какой не меняется и почему?<br>
       2. Поднимайте долю ложных срабатываний от 0 до 20%. Когда модель перестаёт помогать и «вместе» становится шире, чем «только люди»?<br>
-      3. Двигайте настоящую долю от 2 до 40%. Где модель завышает, а где занижает? Что это значит для графика по неделям?
+      3. Двигайте настоящую долю от 2 до 70%. Где модель завышает, а где занижает? Что это значит для графика по неделям?
     </div>
     <p class="note" style="margin-top:10px">Поправка: средний ответ модели по неразмеченным плюс средняя разница «человек − модель» по размеченным. Работает, только если размеченные выбраны случайно. Данные синтетические.</p>
   </div>
@@ -62,7 +62,7 @@
   }
 
   const ctl = UI.$("#controls");
-  UI.slider(ctl, { label: "Настоящая доля", min: 2, max: 40, step: 1, value: 12, format: (v) => v + "%", onInput: (v) => { state.p = v / 100; draw(); } });
+  UI.slider(ctl, { label: "Настоящая доля", min: 2, max: 70, step: 1, value: 12, format: (v) => v + "%", onInput: (v) => { state.p = v / 100; draw(); } });
   UI.slider(ctl, { label: "Модель находит из настоящих", min: 50, max: 100, step: 1, value: 94, format: (v) => v + "%", onInput: (v) => { state.sens = v / 100; draw(); } });
   UI.slider(ctl, { label: "Ложных среди остальных", min: 0, max: 20, step: 1, value: 4, format: (v) => v + "%", onInput: (v) => { state.fp = v / 100; draw(); } });
   UI.slider(ctl, { label: "Размечено людьми", min: 0, max: LABS.length - 1, step: 1, value: 3, format: (i) => UI.num(LABS[i], 0), onInput: (i) => { state.lab = i; draw(); } });
@@ -72,7 +72,7 @@
     { key: "bias", label: "Модель ошибается в доле на" },
     { key: "hand", label: "Только люди, ±" },
     { key: "both", label: "Вместе, ±" },
-    { key: "worth", label: "Каждая ручная разметка стоит за" },
+    { key: "worth", label: "Один прочитанный текст заменяет" },
   ]);
   const reps = UI.chart(UI.$("#reps"), { height: 460, title: "Оценка доли с 95% интервалом, 24 повтора", margin: { l: 30, r: 14 }, x: { domain: [0, 0.3], label: "доля обращений о возврате", format: (v) => UI.pct(v, 0) }, y: { domain: [0, 3 * REPS + 8], hide: true, label: "повторы" } });
   UI.legend(UI.$("#legend1"), [
@@ -81,7 +81,7 @@
     { label: "вместе", color: "var(--series-1)", kind: "line" },
     { label: "настоящая доля", color: "var(--truth)", kind: "dash" },
   ]);
-  const line = UI.chart(UI.$("#line"), { height: 290, title: "Что покажет модель при разной настоящей доле", x: { domain: [0, 0.4], label: "настоящая доля", format: (v) => UI.pct(v, 0) }, y: { domain: [0, 0.45], label: "доля по модели", format: (v) => UI.pct(v, 0) } });
+  const line = UI.chart(UI.$("#line"), { height: 290, title: "Что покажет модель при разной настоящей доле", x: { domain: [0, 0.7], label: "настоящая доля", format: (v) => UI.pct(v, 0) }, y: { domain: [0, 0.75], label: "доля по модели", format: (v) => UI.pct(v, 0) } });
   UI.legend(UI.$("#legend2"), [
     { label: "ответ модели", color: "var(--series-2)", kind: "line" },
     { label: "если бы модель не ошибалась", color: "var(--truth)", kind: "dash" },
@@ -102,10 +102,10 @@
     }));
     reps.vline(p, { color: "var(--truth)" });
     line.clear();
-    line.line([[0, 0], [0.4, 0.4]], { color: "var(--truth)", dash: "5 4", width: 1.5 });
-    line.line([[0, fp], [0.4, 0.4 * sens + 0.6 * fp]], { color: "--series-2", width: 2.4 });
+    line.line([[0, 0], [0.7, 0.7]], { color: "var(--truth)", dash: "5 4", width: 1.5 });
+    line.line([[0, fp], [0.7, 0.7 * sens + 0.3 * fp]], { color: "--series-2", width: 2.4 });
     line.points([[p, raw]], { color: "--series-2", r: 6 });
-    line.hover((x) => { const q = Math.max(0, Math.min(0.4, x)), m = q * sens + (1 - q) * fp; return { x: q, html: "настоящая " + UI.pct(q, 1) + "<br>по модели " + UI.pct(m, 1) }; });
+    line.hover((x) => { const q = Math.max(0, Math.min(0.7, x)), m = q * sens + (1 - q) * fp; return { x: q, html: "настоящая " + UI.pct(q, 1) + "<br>по модели " + UI.pct(m, 1) }; });
     stats.set("bias", UI.signed(100 * (raw - p), 1, " п. п."));
     stats.set("hand", UI.num(196 * seHand, 1) + " п. п.");
     stats.set("both", UI.num(196 * seBoth, 1) + " п. п.");

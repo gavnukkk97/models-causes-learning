@@ -91,24 +91,25 @@
   ]);
   const s2 = UI.stats(UI.$("#stats2"), [{ key: "fix", label: "Навсегда: нарушено после перемены" }, { key: "mov", label: "По последним: первые 10 дней" }, { key: "end", label: "По последним: дальше" }, { key: "len", label: "До перемены обещание гуляет на" }]);
 
-  // один раз: заявки (логарифм времени относительно ожидаемого и само ожидание)
-  const q = UI.rng(77), MU = [], EPS = [], N = (DAYS + PRE) * PER;
+  // один раз: заявки (середина и разброс логарифма времени ответа, само время)
+  const q = UI.rng(77), MU = [], SD = [], EPS = [], N = (DAYS + PRE) * PER;
   for (let k = 0; k < RUNS; k++) {
-    const a = new Float64Array(N), e = new Float64Array(N);
+    const a = new Float64Array(N), b = new Float64Array(N), e = new Float64Array(N);
     for (let i = 0; i < N; i++) {
       const small = q.bernoulli(0.35) ? 1 : 0, mu = 2.6 + (q.bernoulli(0.3) ? 0.8 : 0) + 0.5 * small - 0.08 * q.int(2, 5) + 0.6 * q.uniform();
-      a[i] = Math.exp(mu); e[i] = Math.exp(mu + (0.3 + 0.55 * small) * q.normal(0, 1));
+      a[i] = mu; b[i] = 0.3 + 0.55 * small; e[i] = Math.exp(mu + b[i] * q.normal(0, 1));
     }
-    MU.push(a); EPS.push(e);
+    MU.push(a); SD.push(b); EPS.push(e);
   }
   let timer = null;
   const later = () => { clearTimeout(timer); timer = setTimeout(promise, 40); };
   function promise() {
+    let z = 0; for (let lo = 0, hi = 3; hi - lo > 1e-5; z = (lo + hi) / 2) { let s = 0; const h = z / 200; for (let j = 0; j < 200; j++) s += Math.exp(-Math.pow((j + 0.5) * h, 2) / 2) * h; if (0.5 + s / Math.sqrt(2 * Math.PI) < c.level) lo = z; else hi = z; }   // квантиль нормального
     const F = new Float64Array(DAYS), M = new Float64Array(DAYS), len = [];
     const kth = (arr) => { arr.sort(); return arr[Math.min(arr.length, Math.ceil((arr.length + 1) * c.level)) - 1]; };
     for (let k = 0; k < RUNS; k++) {
-      const p = MU[k], y = EPS[k], t = (i) => (i >= (PRE + CH) * PER ? c.slow : 1) * y[i];
-      const over = new Float64Array(N); for (let i = 0; i < N; i++) over[i] = t(i) - p[i];            // модель обещает обычное время, поправка — квантиль превышений
+      const mu = MU[k], sd = SD[k], y = EPS[k], t = (i) => (i >= (PRE + CH) * PER ? c.slow : 1) * y[i];
+      const over = new Float64Array(N); for (let i = 0; i < N; i++) over[i] = t(i) - Math.exp(mu[i] + z * sd[i]);   // модель обещает нужный процентиль, поправка — квантиль превышений
       const fix = kth(over.slice(0, PRE * PER));
       let lo = 1e9, hi = -1e9;
       for (let d = 0; d < DAYS; d++) {

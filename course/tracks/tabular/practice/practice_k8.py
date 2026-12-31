@@ -246,6 +246,16 @@ for k, f in {"бустинг на бронях": boost_raw, "бустинг на
     v = P[k]
     print(f"{k:<24} WAPE {wape(FACT, v):.3f}; неделя 1 {wape(FACT[:, :7], v[:, :7]):.3f}, неделя 4 {wape(FACT[:, 21:], v[:, 21:]):.3f}; смещение {(v.sum() / FACT.sum() - 1):+.3f}")
 
+# %% [markdown]
+# Бустинг лучше таблицы в среднем. А случайно ли? Сравниваем по датам прогноза, на одних и тех же днях.
+# Даты идут через две недели, а прогноз — на четыре, поэтому для интервала берём каждую вторую.
+
+# %%
+by_date = np.array([wape(a, b) - wape(a, c) for a, b, c in zip(FACT, P["четыре недели и календарь"], P["бустинг на отношении"])])
+print(f"бустинг точнее таблицы с календарём на {np.sum(by_date > 0)} датах из {len(by_date)}")
+for n, v in [("чётные даты", by_date[::2]), ("нечётные даты", by_date[1::2])]:
+    print(f"   {n}: в среднем на {100 * v.mean():.1f} ± {100 * 2.2 * v.std(ddof=1) / np.sqrt(len(v)):.1f} п. п. (95% интервал, 12 непересекающихся окон)")
+
 # %%
 fig, axes = style.figure(1, 2, size=(11, 4.6), width_ratios=[1, 1.15])
 ax = axes[0]
@@ -359,6 +369,11 @@ for name, e in pools.items():
     lo, hi = band(e)
     inside = (err[new] >= lo) & (err[new] <= hi)
     print(f"ошибки с {name}: множители по неделям", "; ".join(f"{np.exp(lo[7 * k]):.2f}–{np.exp(hi[7 * k]):.2f}" for k in range(4)), f"; накрыто {inside.mean():.3f}, по датам прогноза от {inside.mean(1).min():.2f} до {inside.mean(1).max():.2f}")
+seen = []
+for k in range(28):                                                              # любые 11 дат подряд из этих 38: везёт не всем
+    lo_, hi_ = band(pools["38 дат"][k:k + 11])
+    seen.append(((err[new] >= lo_) & (err[new] <= hi_)).mean())
+print(f"любые 11 дат подряд из 38: накрытие от {min(seen):.3f} до {max(seen):.3f}, в среднем {np.mean(seen):.3f}")
 month = best.sum(1) / FACT.sum(1) - 1
 day = np.abs(np.exp(-err) - 1)
 print(f"ошибка дня: СКО {np.exp(err).std():.3f}; ошибка суммы за 28 дней: СКО {month.std():.3f}; если бы дни ошибались независимо — {np.exp(err).std() / np.sqrt(H):.3f}")
@@ -421,6 +436,9 @@ QS = np.linspace(0.05, 0.98, 32)
 qcost = [cost(best * np.exp(np.quantile(early, q)) / LOAD, FACT) for q in QS]
 star = UNDER / (UNDER + OVER)
 plans = {"как неделю назад": P["неделю назад"] / LOAD, "по прогнозу": best / LOAD, f"по квантилю {star:.0%}": best * np.exp(np.quantile(early, star)) / LOAD}
+table, table_err = P["четыре недели и календарь"], np.log(np.array([y[q + 1:q + 1 + H] for q in EARLY]) / backtest(with_calendar, y, EARLY))
+plans["по таблице с календарём"] = table / LOAD
+plans[f"по таблице, квантиль {star:.0%}"] = table * np.exp(np.quantile(table_err, star)) / LOAD
 for k, v in plans.items():
     print(f"план {k}: {cost(v, FACT):.0f} ₽ в день, смен в среднем {v.mean():.1f}")
 print(f"самый дешёвый квантиль на проверке: {QS[int(np.argmin(qcost))]:.2f}, цена {min(qcost):.0f} ₽; прогноз как есть — это квантиль {np.mean(early < 0):.2f} прошлых ошибок; квантиль 75% прошлых ошибок — множитель {np.exp(np.quantile(early, star)):.3f}")
@@ -437,7 +455,7 @@ ax.xaxis.set_major_formatter(lambda v, _: f"{v:.0%}")
 ax.yaxis.set_major_formatter(lambda v, _: style.fmt(v, 0))
 ax.set_xlabel("какой квантиль прогноза берём в план")
 ax.set_ylabel("потери, ₽ в день")
-style.title(ax, "Цена плана смен", "24 даты прогноза, 672 дня; лишняя смена 4 000 ₽, нехватка 12 000 ₽")
+style.title(ax, "Цена плана смен", "24 прогноза по 28 дней; лишняя смена 4 000 ₽, нехватка 12 000 ₽")
 style.save(fig, IMG / "k8_money.png")
 
 # %% [markdown]
@@ -445,7 +463,7 @@ style.save(fig, IMG / "k8_money.png")
 #
 # MAPE — средний процент ошибки по дням. Он любит заниженные прогнозы: ошибиться вниз можно максимум на
 # 100%, а вверх — на сколько угодно. На маленьких числах это заметно сильнее. Возьмём отель, где в день
-# одна-две брони.
+# в среднем четыре брони.
 
 # %%
 r = np.random.default_rng(9)
